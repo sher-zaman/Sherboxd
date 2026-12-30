@@ -1,0 +1,11 @@
+# settings and data of one server
+config.local.json
+sherboxd-data/
+*.zip
+*.parquet
+*.db
+*.env
+
+# Python
+__pycache__/
+*.pyc

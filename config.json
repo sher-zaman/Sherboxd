@@ -1,0 +1,50 @@
+{
+  "username": "shr",
+  "name": "SHER",
+  "site": "https://boxd.sherz.dev",
+  "github": "https://github.com/sher-zaman/sherboxd",
+  "timezone": "Asia/Karachi",
+  "utc_offset_hours": 5,
+  "show_in_search_engines": false,
+
+  "folders": {
+    "data": "/home/appbox/sherboxd-data",
+    "lists": "/home/appbox/lists",
+    "web": "/APPBOX_DATA/apps/boxd.sherz.dev/public_html",
+    "private": "/APPBOX_DATA/apps/boxd.sherz.dev/sherboxd-private",
+    "key": "/home/appbox/.sherboxd.env"
+  },
+
+  "limits": {
+    "year_page_needs_entries": 10,
+    "featured_lists_main": 10,
+    "featured_lists_year": 15,
+    "cast_names_per_film": 30,
+    "decade_needs_films": 20,
+    "milestones_until": 500,
+    "yet_to_see_votes": 50000
+  },
+
+  "rings": [
+    ["letterboxd-top-500.json", "Letterboxd", "Top 500"],
+    ["imdb-top-250.json", "IMDb", "Top 250"],
+    ["oscar-best-picture-winners.json", "Oscar Best", "Picture Winners"],
+    ["cannes-palme-dor-winners.json", "Cannes Palme", "d'Or Winners"],
+    ["1-billion-club.json", "$1 Billion", "Club"],
+    ["afi-100-years-100-movies.json", "AFI 100 Years", "100 Movies"],
+    ["sight-and-sound-greatest-films.json", "Sight and Sound", "Greatest Films"],
+    ["1001-movies-2026.json", "1,001 To See", "Before You Die"],
+    ["they-shoot-pictures-all-time.json", "They Shoot...", "All Time"],
+    ["they-shoot-pictures-21st-century.json", "They Shoot...", "21st Century"],
+    ["top-250-women-directed.json", "Top 250", "Women-Directed"],
+    ["top-250-black-directed.json", "Top 250", "Black-Directed"],
+    ["top-250-most-fans.json", "Top 250", "Most Fans"],
+    ["top-250-documentaries.json", "Top 250", "Documentaries"],
+    ["top-250-animation.json", "Top 250", "Animation"],
+    ["top-250-horror.json", "Top 250", "Horror"],
+    ["top-100-western.json", "Top 100", "Western"],
+    ["bfi-100-essential-thrillers.json", "BFI 100", "Essential Thrillers"],
+    ["edgar-wrights-1000-favorites.json", "Edgar Wright's", "1,000 Favorites"],
+    ["roger-eberts-great-movies.json", "Roger Ebert's", "Great Movies"]
+  ]
+}
