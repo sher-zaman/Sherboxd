@@ -10,7 +10,7 @@ It is a hobby project for one person and is not connected to Letterboxd.
 
 - **All time:** top films per decade and year, films by release year, best decades, genres, countries, languages, themes, list progress, collections, most watched, cast, directors, crew, studios, a world map, and how complete you are with each director
 - **Every year:** the same, plus weeks and weekdays, a viewing heatmap, milestones, highs and lows, and films you have yet to see
-- **A private page:** upload a new export, see if anything is wrong, correct a film
+- **A private page:** upload a new export, see if anything is wrong, correct a film, change to another dataset
 
 The pages are plain files. There is no database behind them and no tracking.
 
@@ -39,6 +39,8 @@ The setup checks everything first, asks for a password for the private page, fil
 | Every 5 minutes | Looks for an upload on the private page |
 
 The feed cannot tell everything. Upload a new export now and then if you mark films as watched without logging them, or change old entries. An export is always the truth for everything before its date.
+
+New versions of the dataset with the averages are found automatically. If it is ever continued on another page or by another author, paste the address of the new Hugging Face dataset on the private page. It needs one parquet file with at least the name, year, Letterboxd address and average of each film. Sherboxd compares it with your films before it uses it, and keeps the old one so you can go back.
 
 If something fails, the old pages stay online and the private page says what is wrong.
 

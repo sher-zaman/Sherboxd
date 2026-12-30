@@ -5,6 +5,7 @@ import io
 import json
 import re
 import shutil
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import export_zip, feed  # noqa: E402
+from app import dataset  # noqa: E402
 from app.dataset import Dataset  # noqa: E402
 from app.library import Library  # noqa: E402
 from app.lists import FilmList, Item, ListFiles, parse, plain, watchlist_changes, watchlist_year  # noqa: E402
@@ -23,7 +25,7 @@ from app.pages import Pages  # noqa: E402
 from app.settings import Problem, Settings  # noqa: E402
 from app.state import State  # noqa: E402
 from app.stats import Stats  # noqa: E402
-from app.text import code_to_id, id_to_code, norm, slugify  # noqa: E402
+from app.text import code_to_id, film_key, id_to_code, norm, slugify  # noqa: E402
 
 FILMS = {1: ("Alpha", 1999), 2: ("Beta", 2005), 3: ("Gamma: The Return", 2024), 4: ("Twins", 1976), 5: ("Twins", 1976)}
 
@@ -266,6 +268,39 @@ class Lists(Base):
         watchlist_changes(self.state, look("c", "d"), {"a": "2025-01-10"}, "2025-01-11")
         self.assertEqual(watchlist_year(self.state, 2025), (1, 1))  # a was watched, b only removed, d added
         self.assertIsNone(watchlist_year(self.state, 2024))
+
+
+class Datasets(Base):
+    def test_other_names_for_the_columns(self):
+        self.assertEqual(dataset.columns(["Link", "Name", "Release_Year", "average_rating", "x"]), {"slug": "Link", "title": "Name", "year": "Release_Year", "avg": "average_rating"})
+        self.assertEqual(dataset.columns(["mean_rating", "letterboxd_rating"])["avg"], "letterboxd_rating")
+
+    def test_values_in_many_ways(self):
+        self.assertEqual([dataset._slug(v) for v in ("https://letterboxd.com/film/heat-1995/", "film:123", "heat-1995", "a b", None)], ["heat-1995", "film:123", "heat-1995", None, None])
+        self.assertEqual([dataset._number(v) for v in ("1999", 1999.0, "", None, float("nan"), -1)], [1999, 1999, None, None, None, None])
+        self.assertEqual([dataset._words(v) for v in (["A", " B "], "A, B", '["A","B"]', "['A', 'B']", None)], [["A", "B"]] * 4 + [[]])
+        self.assertEqual(list(dataset._persons([{"name": "A", "slug": "a"}, {"name": "B", "slug": "contributor:b"}, "C"])), [("A", "a"), ("B", None), ("C", None)])
+
+    def test_license(self):
+        self.assertEqual([dataset._license(v) for v in ("cc-by-nc-4.0", "mit", None)], ["CC BY-NC 4.0", "mit", "license not stated"])
+
+    def test_only_averages_that_fit_are_taken(self):
+        def make(name, shift, count):
+            file = self.folder / name
+            db = sqlite3.connect(file)
+            db.executescript(dataset.SCHEMA)
+            db.executemany("INSERT INTO film(slug, key, avg, votes) VALUES(?,?,?,9)", [(f"f{i}", film_key(f"Film {i}", 2000), 3 + shift) for i in range(count)])
+            db.commit()
+            db.close()
+            made = Dataset(file)
+            self.addCleanup(made.close)
+            return made
+
+        films, old = [(f"Film {i}", 2000) for i in range(20)], make("old.db", 0, 20)
+        self.assertEqual(dataset.compare(old, make("good.db", .05, 19), films), 19)
+        for bad in (make("few.db", 0, 10), make("apart.db", 1, 20)):
+            with self.assertRaises(Problem):
+                dataset.compare(old, bad, films)
 
 
 class Checker(HTMLParser):

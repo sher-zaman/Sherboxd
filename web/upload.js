@@ -1,6 +1,17 @@
 // Sends the export zip in small parts and shows how it went.
 (() => {
   'use strict';
+  // Another dataset was chosen: reload when it has been checked.
+  const chosen = document.getElementById('dataset');
+  if (chosen) {
+    const look = setInterval(async () => {
+      try {
+        const now = await (await fetch('?do=status')).json();
+        if (now.dataset !== Number(chosen.dataset.was)) { clearInterval(look); location.assign('./'); }
+      } catch { /* try again */ }
+    }, 10000);
+  }
+
   const form = document.getElementById('upload');
   if (!form) return;
   const drop = document.getElementById('drop');
@@ -27,7 +38,7 @@
         const now = await (await fetch('?do=status', { headers: { Accept: 'application/json' } })).json();
         if (!now.waiting && now.upload && now.upload.id !== before) {
           say(now.upload.text, now.upload.ok ? 'good' : 'bad');
-          if (now.upload.ok) setTimeout(() => location.reload(), 60000);
+          if (now.upload.ok) setTimeout(() => location.assign('./'), 60000);
           return;
         }
       } catch { /* try again */ }

@@ -113,7 +113,7 @@ class Pages:
 
     # ---- the whole page ----------------------------------------------------------------
     def page(self, year, numbers, body, top=()):
-        now = self.settings.now()
+        now, data = self.settings.now(), self.stats.lib.dataset.source(self.settings)
         if year is None:
             title, sub, name = "A Life in Film", "all-time stats", f"A Life in Film: {self.name}'s all-time stats"
         else:
@@ -161,7 +161,7 @@ class Pages:
 {body}
 {self._ending()}
 </main>
-<footer class="foot"><div class="wrap"><p><b>Updated {now.day} {now:%B %Y}, {now:%H:%M}</b><br>Not affiliated with Letterboxd.<br>Averages, themes and nanogenres: <a{out('https://huggingface.co/datasets/' + self.settings.dataset_repo)}><u>Letterboxd 140M Movies Ratings 2026</u></a> by Titouan Mokrani (CC BY-NC 4.0).</p>
+<footer class="foot"><div class="wrap"><p><b>Updated {now.day} {now:%B %Y}, {now:%H:%M}</b><br>Not affiliated with Letterboxd.<br>Averages, themes and nanogenres: <a{out('https://huggingface.co/datasets/' + data['repo'])}><u>{E(data['name'])}</u></a> by {E(data['author'])} ({E(data['license'])}).</p>
 <p class="by"><a{out('https://www.themoviedb.org/')}><img src="{self.asset('tmdb.svg')}" alt="TMDB" style="height:26px"></a>This product uses the TMDB API but is not endorsed or certified by TMDB.</p></div></footer>
 </body>
 </html>

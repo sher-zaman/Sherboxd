@@ -152,15 +152,28 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
             $message = $saved ? 'Saved. The pages change within five minutes.' : 'The server could not save this.';
         }
+    } elseif ($do === 'dataset') {
+        $address = trim(given($_POST, 'address'));
+        $wish = null;
+        if (isset($_POST['back'])) {
+            $wish = ['back' => true];
+        } elseif (preg_match('~^(?:https?://)?(?:www\.)?huggingface\.co/datasets/([A-Za-z0-9][A-Za-z0-9_.-]{0,95}/[A-Za-z0-9][A-Za-z0-9_.-]{0,95})/?(?:[/?#].*)?$~D', $address, $found)) {
+            $wish = ['repo' => $found[1]];
+        } else {
+            $message = 'That is not a dataset address. It should look like https://huggingface.co/datasets/author/name';
+        }
+        if ($wish !== null && !write_file('inbox/dataset.json', (string) json_encode($wish))) { $message = 'The server could not save this.'; }
     }
 }
 
 $status = $inside ? read_json('status.json') : [];
 if ($inside && $do === 'status') {
     $waiting = is_file(PRIVATE_FOLDER . '/inbox/export.zip') || is_file(PRIVATE_FOLDER . '/inbox/export.json');
-    answer(200, ['waiting' => $waiting, 'upload' => $status['upload'] ?? null, 'built' => $status['built'] ?? null]);
+    answer(200, ['waiting' => $waiting, 'upload' => $status['upload'] ?? null, 'dataset' => $status['dataset']['result']['id'] ?? 0, 'built' => $status['built'] ?? null]);
 }
 $waiting_fixes = $inside ? array_column(read_json('inbox/fixes.json'), 'film') : [];
+$data = $status['dataset'] ?? [];
+$data_waiting = $inside && (is_file(PRIVATE_FOLDER . '/inbox/dataset.json') || (int) @filemtime(PRIVATE_FOLDER . '/inbox/dataset.taking.json') > time() - 3600);
 $problems = $status['problems'] ?? [];
 $doubtful = $status['doubtful'] ?? [];
 ?>
@@ -196,7 +209,7 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 .note{margin-top:24px;padding:12px 16px;border-radius:4px;background:var(--panel);color:#fff}
 .film{padding:16px 0;border-bottom:1px solid var(--line)}
 .film strong{color:#fff;font-weight:600}
-.film a{color:var(--blue)}
+.film a,.link{color:var(--blue)}
 .small{font-size:13px}
 </style>
 </head>
@@ -233,6 +246,15 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 <div class="line" id="line" hidden><i></i></div></form>
 <p id="result" role="status" style="margin-top:14px"><?php if ($up = $status['upload'] ?? null): ?><span class="<?= !empty($up['ok']) ? 'good' : 'bad' ?>"><?= e($up['text'] ?? '') ?></span> <span class="small">(<?= e(day($up['at'] ?? null)) ?>)</span><?php endif ?></p>
 </section>
+
+<section class="box"><h2>Averages and themes</h2>
+<?php if (isset($data['repo'])): ?><p>In use: <a class="link" href="https://huggingface.co/datasets/<?= e($data['repo']) ?>" target="_blank" rel="noopener"><?= e($data['name'] ?? '') ?></a> by <?= e($data['author'] ?? '') ?>, <?= e(number_format((int) ($data['films'] ?? 0))) ?> films. New versions of it are found automatically.</p><?php endif ?>
+<p>If there is a newer one on another page, or by someone else, paste its address here. It is checked with your films first. If it does not fit, nothing changes.</p>
+<?php if ($data_waiting): ?><p id="dataset" data-was="<?= (int) ($data['result']['id'] ?? 0) ?>" class="good" role="status" style="margin-top:14px">Saved. It is downloaded and checked within about ten minutes, the result shows here.</p><?php else: ?>
+<form method="post" action="?do=dataset" class="row"><input type="hidden" name="token" value="<?= e($token) ?>"><input type="url" name="address" placeholder="https://huggingface.co/datasets/author/name" aria-label="Address of the dataset"><button class="go">Use it</button></form>
+<?php if (!empty($data['before'])): ?><form method="post" action="?do=dataset" style="margin-top:12px"><input type="hidden" name="token" value="<?= e($token) ?>"><button class="btn" name="back" value="1">Go back to <?= e($data['before']) ?></button></form><?php endif ?>
+<?php if ($r = $data['result'] ?? null): ?><p style="margin-top:14px"><span class="<?= !empty($r['ok']) ? 'good' : 'bad' ?>"><?= e($r['text'] ?? '') ?></span> <span class="small">(<?= e(day($r['at'] ?? null)) ?>)</span></p><?php endif ?>
+<?php endif ?></section>
 
 <section class="box"><h2>Films to check (<?= count($doubtful) ?>)</h2>
 <?php if (!$doubtful): ?><p>Every film was matched.</p><?php else: ?><p>These films may show the wrong poster or none. Find the right page on themoviedb.org, paste its address and save. If it is fine as it is, say so.</p><?php endif ?>

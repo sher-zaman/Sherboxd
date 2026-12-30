@@ -4,6 +4,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import re
 import shutil
 import time
 import traceback
@@ -20,6 +21,7 @@ from .stats import Stats
 from .tmdb import Tmdb
 
 REFRESH_PER_RUN = 300  # how many old films are fetched again in one go
+REPO = re.compile(r"[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}", re.A)  # author/name on Hugging Face
 
 
 class Busy(Exception):
@@ -36,6 +38,7 @@ class Job:
         self.state = State(settings.data / "state.db")
         self.parquet = settings.data / "films.parquet"
         self.dataset_file = settings.data / "dataset.db"
+        self.before = (settings.data / "films-before.parquet", settings.data / "dataset-before.db")  # to go back
 
     def _lock(self, wait):
         self.lock = open(self.settings.data / "lock", "a")
@@ -83,6 +86,7 @@ class Job:
             "built": self.state.get("built"), "feed": self.state.get("feed_checked"), "zip": self.state.get("zip"),
             "counts": self.state.get("counts", {}), "problems": list(self.state.get("problems", {}).values()),
             "doubtful": self.state.get("doubtful", []), "upload": self.state.get("upload"),
+            "dataset": self._dataset_status(),
         }
         try:
             write_private(self.settings, "status.json", json.dumps(body, ensure_ascii=False).encode())
@@ -113,31 +117,117 @@ class Job:
 
     def update_dataset(self, force=False):
         """Looks for a new version of the averages and themes, and installs it."""
+        now = dataset.Dataset(self.dataset_file)
+        source, current = now.source(self.settings), now.info("version")
+        now.close()
         try:
-            version, size = dataset.newest_version(self.settings)
-            current = dataset.Dataset(self.dataset_file).info("version")
-            if version == current and not force:
-                self.problem("dataset", None)
-                return False
-            if not (self.parquet.is_file() and current is None and self.parquet.stat().st_size == size):
-                self.say("Dataset: downloading a new version (about 50 MB)")
-                dataset.download(self.settings, self.parquet, size, version)
-            count = dataset.build(self.parquet, self.dataset_file, version, self.say)
-            self.say(f"Dataset: {count:,} films ready")
-            self.problem("dataset", None)
-            return True
+            version, size = dataset.newest_version(self.settings, source["repo"], source["file"])
         except Problem as error:
             if self.dataset_file.is_file():
                 self.say(f"Dataset: {error}")  # the old one still works, so this is not urgent
             else:
                 self.problem("dataset", error)
             return False
+        if not force:
+            if version == current:
+                self.problem("dataset", None)
+                return False
+            if version == self.state.get("dataset_refused"):
+                return False
+        new = self.settings.data / "films-new.parquet"
+        try:
+            if not (self.parquet.is_file() and current is None and self.parquet.stat().st_size == size):
+                self.say("Dataset: downloading a new version (about 50 MB)")
+                dataset.download(self.settings, new, size, version, source["repo"], source["file"])
+            count = dataset.build(new if new.is_file() else self.parquet, self.dataset_file, version, self.say, source)
+            if new.is_file():
+                os.replace(new, self.parquet)
+            self.say(f"Dataset: {count:,} films ready")
+            self.problem("dataset", None)
+            return True
+        except Problem as error:
+            if new.is_file():  # complete, but not usable: do not download it again twice a day
+                self.state.set("dataset_refused", version)
+                self.problem("dataset", f"There is a new version of the dataset, but it cannot be used. {error} The old averages stay in use.")
+            elif self.dataset_file.is_file():
+                self.say(f"Dataset: {error}")
+            else:
+                self.problem("dataset", error)
+            return False
+        finally:
+            new.unlink(missing_ok=True)
 
     def dataset_from_file(self, path):
         if Path(path).resolve() != self.parquet.resolve():
             shutil.copyfile(path, self.parquet)
         count = dataset.build(self.parquet, self.dataset_file, None, self.say)
         self.say(f"Dataset: {count:,} films ready")
+
+    def switch_dataset(self, repo):
+        """Changes to another dataset, after checking it against the owner's films. The one in use is kept to go back."""
+        now = dataset.Dataset(self.dataset_file)
+        used = now.source(self.settings)["repo"] if now.ready else ""
+        now.close()
+        if used.lower() == repo.lower():
+            raise Problem("This dataset is in use already. New versions of it are found automatically.")
+        source, tables = dataset.look_up(self.settings, repo)
+        parquet, target = self.settings.data / "films-new.parquet", self.settings.data / "dataset-new.db"
+        films = [(r["name"], r["year"]) for r in self.state.rows("SELECT name, year FROM zip_film")]
+        reason = None
+        try:
+            for file, version, size in tables:
+                try:
+                    self.say(f"Dataset: trying {file} from {repo} ({size / 1e6:.0f} MB)")
+                    dataset.download(self.settings, parquet, size, version, repo, file)
+                    count = dataset.build(parquet, target, version, self.say, {**source, "file": file})
+                    break
+                except Problem as error:  # maybe the next file is the film table
+                    reason = reason or error
+            else:
+                raise reason
+            old, new = dataset.Dataset(self.dataset_file), dataset.Dataset(target)
+            known, without = dataset.compare(old, new, films) if old.ready else 0, new.info("without")
+            old.close()
+            new.close()
+            if self.dataset_file.is_file() and self.parquet.is_file():
+                os.replace(self.dataset_file, self.before[1])
+                os.replace(self.parquet, self.before[0])
+            os.replace(target, self.dataset_file)
+            os.replace(parquet, self.parquet)
+        finally:
+            for left in (parquet, target):
+                left.unlink(missing_ok=True)
+        self.problem("dataset", None)
+        self.state.set("dataset_refused", None)
+        self.say(f"Dataset: now using {repo}")
+        return (f"{source['name']} is in use now: {count:,} films, with averages for {known:,} of yours."
+                + (f" It has no {without}, so those parts are missing on your pages." if without else ""))
+
+    def dataset_back(self):
+        """Swaps the dataset in use with the one before."""
+        if not all(p.is_file() for p in self.before):
+            raise Problem("There is no earlier dataset to go back to.")
+        for now, before in ((self.dataset_file, self.before[1]), (self.parquet, self.before[0])):
+            aside = now.with_name(now.name + ".aside")
+            os.replace(now, aside)
+            os.replace(before, now)
+            os.replace(aside, before)
+        self.problem("dataset", None)
+        self.state.set("dataset_refused", None)
+        old = dataset.Dataset(self.dataset_file)
+        name = old.source(self.settings)["name"]
+        old.close()
+        self.say(f"Dataset: back to {name}")
+        return f"{name} is in use again."
+
+    def _dataset_status(self):
+        now, before = dataset.Dataset(self.dataset_file), dataset.Dataset(self.before[1])
+        facts = {**now.source(self.settings), "films": now._all("SELECT count(*) FROM film")[0][0] if now.ready else 0,
+                 "before": before.source(self.settings)["name"] if before.ready and self.before[0].is_file() else None,
+                 "result": self.state.get("dataset_result")}
+        now.close()
+        before.close()
+        return facts
 
     # ---- building ----------------------------------------------------------------------------
     def build(self, refresh=0):
@@ -314,9 +404,50 @@ class Job:
                 left.unlink(missing_ok=True)
         if fixes.is_file():
             work = self._take_fixes(fixes) or work
+        if (inbox / "dataset.json").is_file():
+            self._take_dataset(inbox / "dataset.json")
+            return True
         if work:
             self.build()
         return work
+
+    def _take_dataset(self, path):
+        """Another dataset was chosen on the private page. If the pages cannot be made with it, the old one comes back."""
+        taking = path.with_name("dataset.taking.json")  # the private page says "being checked" as long as this is there
+        try:
+            wish = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            wish = {}
+        os.replace(path, taking)
+        taking.unlink(missing_ok=True)
+        taking.write_text("{}", encoding="utf-8")
+        wish = wish if isinstance(wish, dict) else {}
+        repo, changed = wish.get("repo"), False
+        result = {"id": (self.state.get("dataset_result") or {}).get("id", 0) + 1, "at": self.settings.now().isoformat(timespec="minutes")}
+        try:
+            if wish.get("back") is True:
+                text = self.dataset_back()
+            elif isinstance(repo, str) and REPO.fullmatch(repo):
+                text = self.switch_dataset(repo)
+            else:
+                raise Problem("That was not the address of a dataset.")
+            changed = True
+            self.state.set("dataset_result", {**result, "ok": True, "text": text})
+            self.build()
+        except Exception as error:
+            if not isinstance(error, Problem):
+                self.say(traceback.format_exc())
+            if changed:
+                self.dataset_back()
+                if repo:  # the one that did not work is not kept
+                    for file in self.before:
+                        file.unlink(missing_ok=True)
+            text = str(error) if isinstance(error, Problem) else f"Something unexpected went wrong ({type(error).__name__}). The dataset was not changed."
+            self.say(f"Dataset: {text}")
+            self.state.set("dataset_result", {**result, "ok": False, "text": text})
+            self.build()
+        finally:
+            taking.unlink(missing_ok=True)
 
     def _take_fixes(self, path):
         taking = path.with_name("fixes.taking.json")
