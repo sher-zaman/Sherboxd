@@ -1,6 +1,7 @@
 """The schedule: what cron runs, when every job ran last and when it runs next."""
 
 import datetime as dt
+import fcntl
 import re
 import shlex
 import subprocess
@@ -16,6 +17,7 @@ JOBS = {
     "refresh": ("30 7,19 * * *", "Full update", "Reads the feed and your list files, renews film details and averages, makes a backup.", True),
     "inbox": ("* * * * *", "Private page", "Picks up uploads, corrections and the buttons.", False),
 }
+OURS = re.compile(r"sherboxd\.py['\"]?\s+(feed|refresh|inbox)\b")
 SHORT = {"@hourly": "0 * * * *", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@weekly": "0 0 * * 0", "@monthly": "0 0 1 * *", "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *"}
 MONTHS = {n: i for i, n in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split(), 1)}
 DAYS = {n: i for i, n in enumerate("sun mon tue wed thu fri sat".split())}
@@ -136,30 +138,107 @@ def _log_of(command):
     return None
 
 
-def _about(command, known):
-    """Name and description of a job that is not in this repository, from config.json."""
-    for part, texts in known.items():
-        if part in command:
-            return texts
-    found = re.findall(r"([\w.-]+\.(?:sh|py|mjs|js|php|pl|rb))\b", command)
-    return found[-1] if found else "Another job", "Another job in your cron."
+# ---- the other jobs in cron, like the ones that make the list files ------------------------------------------
+def others(settings, text):
+    """Every job in cron that is not ours. Only the ones described under other_jobs in config.json get a button."""
+    out, seen = [], set()
+    for when, command in lines(text):
+        if OURS.search(command):
+            continue
+        job = {"id": "", "when": when, "command": command, "log": _log_of(command)}
+        for part, (name, about) in settings.raw.get("other_jobs", {}).items():
+            if part in command:
+                job.update(name=name, about=about)
+                number = "other-" + re.sub(r"[^a-z0-9]+", "-", part.lower()).strip("-")
+                if number not in seen and not re.search(r"(?<!\\)%", command):  # cron reads a % in its own way
+                    seen.add(number)
+                    job["id"] = number
+                break
+        else:
+            found = re.findall(r"([\w.-]+\.(?:sh|py|mjs|js|php|pl|rb))\b", command)
+            job.update(name=found[-1] if found else "Another job", about="Another job in your cron.")
+        out.append(job)
+    return out
+
+
+def _files(settings, number):
+    folder = settings.data / "jobs"
+    folder.mkdir(exist_ok=True)
+    return folder / f"{number}.lock", folder / f"{number}.code"
+
+
+def working(settings, number):
+    """The job holds a lock as long as it works. It lets go of it by itself, also when it is killed."""
+    lock, _ = _files(settings, number)
+    if not lock.is_file():
+        return False
+    with open(lock, "a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return True
+    return False
+
+
+def start(settings, number):
+    """Starts one of the other jobs with exactly the line that is in cron, and does not wait for it.
+
+    The name can come from the private page, the command never does. True if it was started.
+    """
+    job = next((j for j in others(settings, crontab()) if j["id"] and j["id"] == number), None)
+    if not job:
+        return False
+    lock, code = _files(settings, number)
+    with open(lock, "a") as file:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False  # it is working already
+        code.unlink(missing_ok=True)
+        file.truncate(0)
+        file.write(dt.datetime.now(settings.zone).isoformat(timespec="seconds"))
+        file.flush()
+        command = job["command"].replace("\\%", "%")
+        subprocess.Popen(["/bin/sh", "-c", f"(\n{command}\n)\necho $? > {shlex.quote(str(code))}"], cwd=Path.home(), start_new_session=True, pass_fds=[file.fileno()],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return True
+
+
+def _other(settings, job, now, stamp):
+    """One of the other jobs for the private page: when it ran, and how it went if a button started it."""
+    out = {"id": job["id"], "name": job["name"], "about": job["about"], "button": bool(job["id"]), "ok": None, "note": "", "seconds": None, "since": None}
+    log, last = job["log"], None
+    try:
+        last = dt.datetime.fromtimestamp(log.stat().st_mtime, settings.zone) if log else None
+    except OSError:
+        pass
+    if job["id"]:
+        lock, code = _files(settings, job["id"])
+        try:
+            began = dt.datetime.fromisoformat(lock.read_text())
+        except (OSError, ValueError):
+            began = None
+        following = next(runs(job["when"], began.astimezone()), None) if began else None
+        if began and working(settings, job["id"]):
+            out["since"] = stamp(began)
+        elif began and (following is None or following > now):  # cron has not started it since
+            last, out["ok"], out["note"] = began, False, "It was stopped halfway, for example by a restart of the server."
+            if code.is_file():
+                out["ok"] = code.read_text().strip() == "0"
+                out["note"] = "Done." if out["ok"] else f"Not everything worked{f', see {log.name}' if log else ''}."
+                out["seconds"] = round(code.stat().st_mtime - began.timestamp())
+    return {**out, "last": stamp(last)}
 
 
 def overview(settings, state, now=None):
     """Everything the private page shows about the schedule."""
     now = now or dt.datetime.now(settings.zone)
     try:
-        found = list(lines(crontab()))
+        text = crontab()
     except Problem:
-        found = []
+        text = ""
     server, stamp = now.astimezone(), lambda t: t.astimezone(settings.zone).isoformat(timespec="seconds") if t else None
-    ours, others = {}, []
-    for when, command in found:
-        mine = re.search(r"sherboxd\.py['\"]?\s+(feed|refresh|inbox)\b", command)
-        if mine:
-            ours[mine.group(1)] = when
-        else:
-            others.append((when, command))
+    ours = {found.group(1): when for when, command in lines(text) if (found := OURS.search(command))}
     done, out = state.get("runs", {}), []
     for job, (_, name, about, shown) in JOBS.items():
         if not shown:
@@ -168,13 +247,6 @@ def overview(settings, state, now=None):
         out.append({"id": job, "name": name, "about": about, "button": True, "when": words(when, server, settings.zone) if when else "not in cron",
                     "last": last.get("at"), "ok": last.get("ok"), "note": last.get("note", ""), "seconds": last.get("seconds"),
                     "next": stamp(next(runs(when, server), None)) if when else None})
-    for when, command in others:
-        log = _log_of(command)
-        try:
-            last = dt.datetime.fromtimestamp(log.stat().st_mtime, settings.zone) if log else None
-        except OSError:
-            last = None
-        name, about = _about(command, settings.raw.get("other_jobs", {}))
-        out.append({"id": "", "name": name, "about": about, "button": False,
-                    "when": words(when, server, settings.zone), "last": stamp(last), "ok": None, "note": "", "seconds": None, "next": stamp(next(runs(when, server), None))})
+    for job in others(settings, text):
+        out.append({**_other(settings, job, now, stamp), "when": words(job["when"], server, settings.zone), "next": stamp(next(runs(job["when"], server), None))})
     return {"now": stamp(now), "zone": settings.raw["timezone"], "running": state.get("running"), "jobs": out}

@@ -8,7 +8,6 @@ const MAX_ZIP = 60 * 1024 * 1024;
 const MAX_PART = 900 * 1024;
 const TRIES = 10;
 const TRIES_TIME = 900;
-const BUTTONS = ['feed', 'refresh'];  // the jobs that can be started here
 
 ini_set('display_errors', '0');
 header('Cache-Control: no-store');
@@ -61,6 +60,12 @@ function moment(?string $time): string
     $now = (new DateTimeImmutable())->setTimezone($found->getTimezone());
     $near = [$now->modify('-1 day')->format('Y-m-d') => 'yesterday', $now->format('Y-m-d') => 'today', $now->modify('+1 day')->format('Y-m-d') => 'tomorrow'];
     return ($near[$found->format('Y-m-d')] ?? $found->format('j F')) . ', ' . $found->format('H:i');
+}
+
+/** The jobs that can be started here. */
+function buttons(array $jobs): array
+{
+    return array_column(array_filter($jobs['jobs'] ?? [], fn ($j) => !empty($j['button'])), 'id');
 }
 
 function took(int $seconds): string { return $seconds === 1 ? '1 second' : ($seconds < 100 ? "$seconds seconds" : round($seconds / 60) . ' minutes'); }
@@ -167,8 +172,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } elseif ($do === 'run') {
         // The web app cannot start anything on the server itself. It leaves a note, the job of every minute does the rest.
+        // It only leaves the name of a job that has a button. The command itself is never taken from here.
         $job = given($_POST, 'job');
-        if (in_array($job, BUTTONS, true) && write_file("inbox/run-$job.json", '{}')) {
+        if (preg_match('/^[a-z0-9-]{1,80}$/', $job) && in_array($job, buttons(read_json('jobs.json')), true) && write_file("inbox/run-$job.json", '{}')) {
             header('Location: ./', true, 303);
             exit;
         }
@@ -198,10 +204,11 @@ $data_waiting = $inside && (is_file(PRIVATE_FOLDER . '/inbox/dataset.json') || (
 $problems = $status['problems'] ?? [];
 $jobs = $inside ? read_json('jobs.json') : [];
 $running = $jobs['running']['job'] ?? '';
-$asked = $inside ? array_values(array_filter(BUTTONS, fn ($j) => is_file(PRIVATE_FOLDER . "/inbox/run-$j.json"))) : [];
+$asked = $inside ? array_values(array_filter(buttons($jobs), fn ($j) => is_file(PRIVATE_FOLDER . "/inbox/run-$j.json"))) : [];
 // Something writes this file every minute, or says that it is working. When it gets old, nothing runs any more.
 $stopped = isset($jobs['now']) && time() - (int) strtotime($jobs['now']) > ($running !== '' ? 7200 : 900);
-$busy = !$stopped && ($running !== '' || $asked);
+$taken = $running !== '' || array_intersect($asked, ['feed', 'refresh']);  // these two never run at the same time
+$busy = $stopped ? 0 : ($running !== '' || $asked ? 4 : (array_filter(array_column($jobs['jobs'] ?? [], 'since')) ? 15 : 0));  // seconds between looks
 $doubtful = $status['doubtful'] ?? [];
 ?>
 <!DOCTYPE html>
@@ -263,7 +270,7 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 <form method="post" action="?do=login"><input type="hidden" name="token" value="<?= e($token) ?>"><input type="text" name="username" value="sherboxd" autocomplete="username" hidden>
 <label for="password">Password</label><div class="row" style="margin-top:6px"><input type="password" id="password" name="password" autocomplete="current-password" required autofocus><button class="go">Sign in</button></div></form></section>
 <?php else: ?>
-<div id="live"<?= $busy ? ' data-busy="1"' : '' ?>>
+<div id="live"<?= $busy ? " data-busy=\"$busy\"" : '' ?>>
 <section class="box"><h2>How things are</h2>
 <?php if ($stopped): ?><p class="bad">Nothing has run since <?= e(day($jobs['now'])) ?>, so the pages are not updated any more. Cron on the server has probably stopped, for example after a restart. Start it again there as root:</p><p><b>service cron start</b></p><?php endif ?>
 <?php if (!$status): ?><p>Sherboxd has not run yet.</p><?php else: ?>
@@ -278,7 +285,7 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 </dl><?php endif ?></section>
 
 <?php if (!empty($jobs['jobs'])): ?><section class="box" id="schedule"><h2>Schedule</h2>
-<p class="small">All times are local time in <?= e(str_replace('_', ' ', basename($jobs['zone'] ?? ''))) ?>. A button does not change the schedule, it only starts the job once more.</p>
+<p class="small">All times are local time in <?= e(str_replace('_', ' ', basename($jobs['zone'] ?? ''))) ?>. A button does not change the schedule, it only starts the job once more.<?= preg_grep('/^other-/', buttons($jobs)) ? ' After a list job, a full update follows by itself.' : '' ?></p>
 <?php if ($running === 'inbox' && !$stopped): ?><p class="good small" role="status" style="margin-top:8px">Working on what you sent, since <?= e(substr(moment($jobs['running']['since'] ?? null), -5)) ?>.</p><?php endif ?>
 <?php foreach ($jobs['jobs'] as $j): $id = (string) ($j['id'] ?? ''); ?>
 <div class="job"><div><p><strong><?= e($j['name'] ?? '') ?></strong> · <?= e($j['when'] ?? '') ?></p>
@@ -286,8 +293,9 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 <dl class="small"><dt>Last</dt><dd><?= e(moment($j['last'] ?? null) ?: ($id === '' ? 'not known' : 'no run noted yet')) ?><?php if (!empty($j['note'])): ?> · <span class="<?= empty($j['ok']) ? 'bad' : '' ?>"><?= e($j['note']) ?></span><?php endif ?><?php if (!empty($j['ok']) && !empty($j['button']) && ($j['seconds'] ?? 0) > 0): ?> Took <?= e(took($j['seconds'])) ?>.<?php endif ?></dd>
 <dt>Next</dt><dd<?= $stopped ? ' class="bad"' : '' ?>><?= $stopped ? 'when cron works again' : e(moment($j['next'] ?? null) ?: 'not planned') ?></dd></dl></div>
 <?php if ($id !== '' && $running === $id && !$stopped): ?><p class="now good small" role="status">Working since <?= e(substr(moment($jobs['running']['since'] ?? null), -5)) ?></p>
+<?php elseif (!empty($j['since'])): ?><p class="now good small" role="status">Working since <?= e(substr(moment($j['since']), -5)) ?></p>
 <?php elseif (in_array($id, $asked, true) && !$stopped): ?><p class="now good small" role="status">Starts within a minute</p>
-<?php elseif (!empty($j['button']) && in_array($id, BUTTONS, true)): ?><form method="post" action="?do=run"><input type="hidden" name="token" value="<?= e($token) ?>"><button class="go" name="job" value="<?= e($id) ?>" aria-label="Run now: <?= e($j['name'] ?? '') ?>"<?= $stopped || $busy ? ' disabled' : '' ?>>Run now</button></form><?php endif ?></div>
+<?php elseif (!empty($j['button'])): ?><form method="post" action="?do=run"><input type="hidden" name="token" value="<?= e($token) ?>"><button class="go" name="job" value="<?= e($id) ?>" aria-label="Run now: <?= e($j['name'] ?? '') ?>"<?= $stopped || ($taken && !str_starts_with($id, 'other-')) ? ' disabled' : '' ?>>Run now</button></form><?php endif ?></div>
 <?php endforeach ?></section><?php endif ?>
 </div>
 

@@ -460,10 +460,27 @@ class Job:
         if work:
             self.build()
             return True
+        if self._others_done():
+            self._run_inside("refresh", self.refresh_job)  # the new lists go onto the pages
+            return True
         return self._take_buttons(inbox)
+
+    def _others_done(self):
+        """Is a list job ready that was started with a button?"""
+        started = self.state.get("others", [])
+        left = [job for job in started if schedule.working(self.settings, job)]
+        if left != started:
+            self.state.set("others", left)
+        return len(left) < len(started)
 
     def _take_buttons(self, inbox):
         """A job that was started on the private page. It is the same job that cron runs."""
+        for wish in sorted(inbox.glob("run-other-*.json")):  # these can take long, so they work on their own
+            job = wish.stem.removeprefix("run-")
+            if schedule.start(self.settings, job):
+                self.say(f"Button: {job}")
+                self.state.set("others", [*self.state.get("others", []), job])
+            wish.unlink()
         for name, work in (("refresh", self.refresh_job), ("feed", self.feed_job)):
             wish = inbox / f"run-{name}.json"
             if wish.is_file():
@@ -472,11 +489,15 @@ class Job:
                 wish.unlink()
                 if name == "refresh":  # it reads the feed too
                     (inbox / "run-feed.json").unlink(missing_ok=True)
-                self.state.set("running", None)
-                self.run(work, name)
-                self.note, self.missed = "", None  # this was about that job, not about the inbox
+                self._run_inside(name, work)
                 return True
         return False
+
+    def _run_inside(self, name, work):
+        """Runs another job from within the inbox."""
+        self.state.set("running", None)
+        self.run(work, name)
+        self.note, self.missed = "", None  # this was about that job, not about the inbox
 
     def _take_dataset(self, path):
         """Another dataset was chosen on the private page. If the pages cannot be made with it, the old one comes back."""

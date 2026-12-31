@@ -43,7 +43,7 @@ The feed cannot tell everything. Upload a new export now and then if you mark fi
 
 New versions of the dataset with the averages are found automatically. If it is ever continued on another page or by another author, paste the address of the new Hugging Face dataset on the private page. It needs one parquet file with at least the name, year, Letterboxd address and average of each film. Sherboxd compares it with your films before it uses it, and keeps the old one so you can go back.
 
-The private page shows the last and the next run of the first two jobs, each with a button that starts it once more. The jobs that make your list files, and any other jobs in your cron, are shown too, without a button. Under `other_jobs` in `config.json` you can describe them: a part of the command, then a name and a short text.
+The private page shows the last and the next run of the first two jobs, each with a button that starts it once more. Other jobs in your cron, like the ones that make your list files, are shown too. Describe them under `other_jobs` in `config.json` (a part of the command, then a name and a short text), and they get a button as well. It starts exactly the line that is in cron. When such a job is done, a full update follows.
 
 If something fails, the old pages stay online and the private page says what is wrong. It also says so when nothing has run for 15 minutes, because then cron itself has stopped.
 

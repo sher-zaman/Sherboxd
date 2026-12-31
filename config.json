@@ -16,7 +16,7 @@
   },
 
   "other_jobs": {
-    "fetch-lists.mjs": ["20 ring lists", "Updates the lists behind the rings in List Progress."],
+    "fetch-lists.mjs": ["20 ring lists", "Updates the lists behind the rings in List Progress, each at most once a day."],
     "fetch-profile.mjs": ["Watchlist and own lists", "Updates the watchlist and the lists for Top Films and Featured Lists."]
   },
 

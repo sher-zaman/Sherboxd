@@ -430,7 +430,8 @@ class Schedule(Base):
         self.assertEqual((jobs["Full update"]["when"], jobs["Full update"]["next"]), ("not in cron", None))
         mine = jobs["20 ring lists"]
         self.assertIn("List Progress", mine["about"])
-        self.assertEqual((mine["button"], mine["next"][:16], dt.datetime.fromisoformat(mine["last"]).timestamp()), (False, "2027-01-01T11:00", 1798700000))
+        self.assertEqual((mine["button"], mine["id"], mine["since"]), (True, "other-fetch-lists-mjs", None))
+        self.assertEqual((True, mine["next"][:16], dt.datetime.fromisoformat(mine["last"]).timestamp()), (True, "2027-01-01T11:00", 1798700000))
 
     def test_without_cron_the_page_still_works(self):
         def none():
@@ -486,6 +487,65 @@ class Runs(Base):
         self.job.run(self.job.inbox_job, "inbox")
         self.assertEqual(did, ["feed", "refresh"])
         self.assertTrue(self.shown()[1]["feed"]["ok"] and self.shown()[1]["refresh"]["ok"])
+
+
+class OtherJobs(Base):
+    """The jobs that make the list files. The button starts the line that is in cron, nothing else."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings.raw["other_jobs"] = {"make-a": ["A", "a"], "make-b": ["B", "b"]}
+        self.go, self.log = self.folder / "go", self.folder / "a.log"
+        self.cron = (f"0 6 * * * echo make-a >> '{self.log}' 2>&1; while [ ! -e '{self.go}' ]; do sleep 0.02; done # mine\n"
+                     f"0 6 * * * echo make-b; exit 2 # mine\n0 6 * * * touch '{self.folder}/not-described'\n0 6 * * * echo make-b % x # percent\n")
+        cron = patch.object(schedule, "crontab", lambda: self.cron)
+        cron.start()
+        self.addCleanup(cron.stop)
+        self.addCleanup(self.go.touch)
+        self.job = Job(self.settings, quiet=True)
+        self.addCleanup(self.job.state.db.close)
+        self.addCleanup(self.job.lock.close)
+        self.did = []
+        self.job.refresh_job, self.job.feed_job = lambda: self.did.append("refresh"), lambda: self.did.append("feed")
+        self.job.write_jobs()  # makes the folders
+
+    def press(self, *names):
+        for name in names:
+            (self.settings.private / "inbox" / f"run-{name}.json").write_text("{}")
+        self.job.run(self.job.inbox_job, "inbox")
+        self.shown = json.loads((self.settings.private / "jobs.json").read_text())["jobs"]
+        return {j["name"]: j for j in reversed(self.shown)}
+
+    def until_done(self, name):
+        for _ in range(300):
+            if not schedule.working(self.settings, name):
+                return
+            time.sleep(0.02)
+        self.fail("still working")
+
+    def test_from_the_button_to_the_pages(self):
+        jobs = self.press("other-make-a")
+        self.assertTrue(jobs["A"]["since"])
+        self.assertFalse(self.press("feed", "other-make-a")["B"]["since"])  # the rest goes on, and it does not start twice
+        self.assertEqual((self.did, self.log.read_text()), (["feed"], "make-a\n"))
+        self.go.touch()
+        self.until_done("other-make-a")
+        jobs = self.press()
+        self.assertEqual((jobs["A"]["since"], jobs["A"]["ok"], jobs["A"]["note"], self.did), (None, True, "Done.", ["feed", "refresh"]))
+        self.press()
+        self.assertEqual(self.did, ["feed", "refresh"])  # only once
+
+    def test_a_bad_end_is_told(self):
+        self.press("other-make-b")
+        self.until_done("other-make-b")
+        jobs = self.press()
+        self.assertEqual((jobs["B"]["ok"], jobs["B"]["note"]), (False, "Not everything worked."))
+
+    def test_only_described_jobs_can_be_started(self):
+        self.press("other-touch", "other-not-described", "other-", "other-make-a;touch x")
+        self.assertEqual([p.name for p in (self.settings.private / "inbox").iterdir()], [])
+        self.assertFalse((self.folder / "not-described").exists() or self.log.exists())
+        self.assertEqual([j["button"] for j in self.shown], [True, True, True, True, False, False])  # ours, A, B, not described, with a %
 
 
 class Keeping(Base):

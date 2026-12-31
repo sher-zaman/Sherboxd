@@ -6,7 +6,7 @@
   // A job is waiting or working: renew the upper part of the page until it is done. The forms below stay as they are.
   const followJobs = async () => {
     while (document.getElementById('live')?.dataset.busy) {
-      await wait(4000);
+      await wait(1000 * Number(document.getElementById('live').dataset.busy));
       if (document.hidden) continue;
       try {
         const page = new DOMParser().parseFromString(await (await fetch('./')).text(), 'text/html');
