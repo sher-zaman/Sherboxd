@@ -82,6 +82,7 @@ class Library:
         self.fixes = {r["film"]: (r["kind"], r["tmdb"]) for r in state.rows("SELECT * FROM fix")}
         self.accepted = {r[0] for r in state.rows("SELECT film FROM accepted")}
         self.people = dataset.people() if dataset.ready else {}
+        self.from_feed = {}  # film key -> the name it had while it was only known from the feed
         self.liked_in_zip = {str(r[0]) for r in state.rows("SELECT id FROM zip_film WHERE liked=1")}
         self._load_films()
         self._load_entries()
@@ -145,29 +146,43 @@ class Library:
                 film.doubt = "This film was not found on TMDB."
             self.films[film.key] = film
 
-    def _apply_fix(self, film):
-        fix = self.fixes.get(film.key) or self.fixes.get(film_key(film.name, film.year))
-        if fix:
-            if (film.kind, film.tmdb) != fix:
+    def _kept_as(self, film, kept):
+        """The name under which the owner's word about a film was saved, or None.
+
+        A film from the feed is saved under its link name. With the next export it gets a number, and must still be found.
+        """
+        names = (film.key, self.from_feed.get(film.key), f"slug:{film.slug}", f"name:{film_key(film.name, film.year)}")
+        return next((n for n in names if n in kept), None)
+
+    def _apply_fix(self, film, sure=False):
+        """sure: the feed says which page on Letterboxd it is, so only the TMDB number is corrected."""
+        name = self._kept_as(film, self.fixes)
+        if name:
+            fix = self.fixes[name]
+            if (film.kind, film.tmdb) != fix and not sure:
                 row = self.dataset.by_tmdb(fix[1]) if fix[0] == "movie" else None
                 film.slug = row["slug"] if row else None
             (film.kind, film.tmdb), film.how, film.doubt = fix, "fixed by you", ""
-        elif film.key in self.accepted:
+        elif self._kept_as(film, self.accepted):
             film.doubt = ""
 
     def _load_entries(self):
         made = (self.state.get("zip") or {}).get("made", "")
         gone = {r[0] for r in self.state.rows("SELECT id FROM gone_entry")}
-        # Feed rows count when they were seen after the zip was made. Otherwise the zip knows better.
-        feed = {r["id"]: r for r in self.state.rows("SELECT * FROM feed_entry WHERE last_seen > ?", (made,)) if r["id"] not in gone}
+        # Feed rows count when they were seen after the zip was made. Otherwise the zip knows better,
+        # but older rows still tell exactly which film it was.
+        every = {r["id"]: r for r in self.state.rows("SELECT * FROM feed_entry")}
+        feed = {number: r for number, r in every.items() if r["last_seen"] > made and number not in gone}
         by_name = {}
         for film in self.films.values():
             by_name.setdefault((film.name, film.year), []).append(film)
         turn, rows = {}, []
         for r in self.state.rows("SELECT * FROM zip_entry ORDER BY id"):
-            if r["id"] in gone:
-                continue
             same = by_name.get((r["name"], r["year"]))
+            if r["id"] in gone:
+                if r["id"] in every and same and len(same) == 1:  # the entry was deleted, but the film is still marked as watched
+                    self._identify(same[0], every[r["id"]])
+                continue
             if not same:
                 film = Film(f"name:{film_key(r['name'], r['year'])}", r["name"], r["year"], seen=True, rating=r["rating"])
                 self.films[film.key] = film
@@ -178,6 +193,8 @@ class Library:
             rows.append((r["id"], film, new or r))
             if new is not None:
                 self._from_feed(film, new)
+            elif r["id"] in every:
+                self._identify(film, every[r["id"]])
         by_slug = {f.slug: f for f in self.films.values() if f.slug}
         by_tmdb = {(f.kind, f.tmdb): f for f in self.films.values() if f.tmdb}
         by_key = {}
@@ -201,18 +218,25 @@ class Library:
 
     def _from_feed(self, film, r):
         """The feed knows the exact film, the newest rating and the like."""
+        self._identify(film, r)
+        if r["rating"] is not None:
+            film.rating = r["rating"]
+        if film.key not in self.liked_in_zip:  # the feed can miss a like that was given later
+            film.liked = bool(r["liked"])
+
+    def _identify(self, film, r):
+        """Which film it is, according to the feed."""
         if r["slug"]:
+            if film.slug and film.slug != r["slug"]:  # it was taken for another film, so that number is wrong too
+                film.kind = film.tmdb = None
             film.slug = r["slug"]
+            self.from_feed[film.key] = f"slug:{r['slug']}"
         if r["tmdb"]:
             film.kind, film.tmdb = r["kind"], r["tmdb"]
         elif film.slug and not film.tmdb:
             film.kind, film.tmdb = self.ids_for(film.slug)
         film.doubt = "" if film.tmdb else "This film was not found on TMDB."
-        if r["rating"] is not None:
-            film.rating = r["rating"]
-        if film.key not in self.liked_in_zip:  # the feed can miss a like that was given later
-            film.liked = bool(r["liked"])
-        self._apply_fix(film)
+        self._apply_fix(film, sure=bool(r["slug"]))
 
     def _index(self):
         self.by_slug = {f.slug: f for f in self.films.values() if f.slug}
@@ -252,12 +276,14 @@ class Library:
         """Looks on TMDB for seen films without a number. The answer is remembered, also when there is none."""
         searched = self.state.get("searched", {})
         for film in self.films.values():
-            if not film.tmdb and film.key not in searched:
+            if film.tmdb:
+                continue
+            if film.key not in searched:
                 found = self.tmdb.search(film.name, film.year)
                 searched[film.key] = list(found) if found else None
-                if found:
-                    film.kind, film.tmdb = found
-                    film.how, film.doubt = film.how or "search", ""
+            if searched[film.key]:
+                film.kind, film.tmdb = searched[film.key]
+                film.how, film.doubt = film.how or "search", ""
         self.state.set("searched", searched)
         self._index()
 
@@ -321,7 +347,7 @@ class Library:
         for film in self.films.values():
             if film.tmdb and self.tmdb.is_missing(film.kind, film.tmdb):
                 film.doubt = film.doubt or "TMDB no longer has this film under its old number."
-            if not film.tmdb_names or film.how == "fixed by you" or film.key in self.accepted:
+            if not film.tmdb_names or film.how == "fixed by you" or self._kept_as(film, self.accepted):
                 continue
             title, original, date = film.tmdb_names
             year = int(date[:4]) if date[:4].isdigit() else None

@@ -1,5 +1,5 @@
 <?php
-// Sherboxd: the private page. Upload a new Letterboxd export, see how things are, correct a film.
+// Sherboxd: the private page. See how things are, start a job, upload a new Letterboxd export, correct a film.
 // This file holds no secrets. The password code, the status and the inbox are in a folder outside the website.
 declare(strict_types=1);
 
@@ -8,6 +8,7 @@ const MAX_ZIP = 60 * 1024 * 1024;
 const MAX_PART = 900 * 1024;
 const TRIES = 10;
 const TRIES_TIME = 900;
+const BUTTONS = ['feed', 'refresh'];  // the jobs that can be started here
 
 ini_set('display_errors', '0');
 header('Cache-Control: no-store');
@@ -51,6 +52,18 @@ function day(?string $time): string
     $found = $time ? date_create_immutable($time) : false;
     return $found ? $found->format('j F Y, H:i') : 'not yet';
 }
+
+/** The same, but shorter when it is close: today, 15:10. */
+function moment(?string $time): string
+{
+    $found = $time ? date_create_immutable($time) : false;
+    if (!$found) { return ''; }
+    $now = (new DateTimeImmutable())->setTimezone($found->getTimezone());
+    $near = [$now->modify('-1 day')->format('Y-m-d') => 'yesterday', $now->format('Y-m-d') => 'today', $now->modify('+1 day')->format('Y-m-d') => 'tomorrow'];
+    return ($near[$found->format('Y-m-d')] ?? $found->format('j F')) . ', ' . $found->format('H:i');
+}
+
+function took(int $seconds): string { return $seconds === 1 ? '1 second' : ($seconds < 100 ? "$seconds seconds" : round($seconds / 60) . ' minutes'); }
 
 $ready = is_dir(PRIVATE_FOLDER) && is_writable(PRIVATE_FOLDER . '/inbox');
 $login = read_json('login.json');
@@ -150,8 +163,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $all[] = $wish;
             $saved = write_file('inbox/fixes.json', (string) json_encode($all, JSON_UNESCAPED_UNICODE));
             if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
-            $message = $saved ? 'Saved. The pages change within five minutes.' : 'The server could not save this.';
+            $message = $saved ? 'Saved. The pages change within a few minutes.' : 'The server could not save this.';
         }
+    } elseif ($do === 'run') {
+        // The web app cannot start anything on the server itself. It leaves a note, the job of every minute does the rest.
+        $job = given($_POST, 'job');
+        if (in_array($job, BUTTONS, true) && write_file("inbox/run-$job.json", '{}')) {
+            header('Location: ./', true, 303);
+            exit;
+        }
+        $message = 'The server could not save this.';
     } elseif ($do === 'dataset') {
         $address = trim(given($_POST, 'address'));
         $wish = null;
@@ -175,6 +196,12 @@ $waiting_fixes = $inside ? array_column(read_json('inbox/fixes.json'), 'film') :
 $data = $status['dataset'] ?? [];
 $data_waiting = $inside && (is_file(PRIVATE_FOLDER . '/inbox/dataset.json') || (int) @filemtime(PRIVATE_FOLDER . '/inbox/dataset.taking.json') > time() - 3600);
 $problems = $status['problems'] ?? [];
+$jobs = $inside ? read_json('jobs.json') : [];
+$running = $jobs['running']['job'] ?? '';
+$asked = $inside ? array_values(array_filter(BUTTONS, fn ($j) => is_file(PRIVATE_FOLDER . "/inbox/run-$j.json"))) : [];
+// Something writes this file every minute, or says that it is working. When it gets old, nothing runs any more.
+$stopped = isset($jobs['now']) && time() - (int) strtotime($jobs['now']) > ($running !== '' ? 7200 : 900);
+$busy = !$stopped && ($running !== '' || $asked);
 $doubtful = $status['doubtful'] ?? [];
 ?>
 <!DOCTYPE html>
@@ -211,6 +238,14 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 .film strong{color:#fff;font-weight:600}
 .film a,.link{color:var(--blue)}
 .small{font-size:13px}
+.job{display:grid;grid-template-columns:1fr 128px;column-gap:20px;align-items:center;padding:15px 0;border-bottom:1px solid var(--line)}
+.job:last-child{border-bottom:0}
+.job strong{color:#fff;font-weight:600}
+.job dl{display:grid;grid-template-columns:44px 1fr;row-gap:2px;margin-top:8px}
+.job dd{color:var(--bright)}
+.job form,.job .now{justify-self:end}
+.job .go{height:36px;padding:0 16px}
+.job .now{text-align:right}
 </style>
 </head>
 <body>
@@ -228,9 +263,11 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 <form method="post" action="?do=login"><input type="hidden" name="token" value="<?= e($token) ?>"><input type="text" name="username" value="sherboxd" autocomplete="username" hidden>
 <label for="password">Password</label><div class="row" style="margin-top:6px"><input type="password" id="password" name="password" autocomplete="current-password" required autofocus><button class="go">Sign in</button></div></form></section>
 <?php else: ?>
+<div id="live"<?= $busy ? ' data-busy="1"' : '' ?>>
 <section class="box"><h2>How things are</h2>
+<?php if ($stopped): ?><p class="bad">Nothing has run since <?= e(day($jobs['now'])) ?>, so the pages are not updated any more. Cron on the server has probably stopped, for example after a restart. Start it again there as root:</p><p><b>service cron start</b></p><?php endif ?>
 <?php if (!$status): ?><p>Sherboxd has not run yet.</p><?php else: ?>
-<?php if (!$problems): ?><p class="good">Everything works.</p><?php endif ?>
+<?php if (!$problems && !$stopped): ?><p class="good">Everything works.</p><?php endif ?>
 <?php foreach ($problems as $p): ?><p class="bad"><?= e($p['text'] ?? '') ?> <span class="small">(since <?= e(day($p['since'] ?? null)) ?>)</span></p><?php endforeach ?>
 <dl class="facts" style="margin-top:16px">
 <dt>Films</dt><dd><?= e(number_format((int) ($status['counts']['films'] ?? 0))) ?></dd>
@@ -239,6 +276,20 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 <dt>Diary feed read</dt><dd><?= e(day($status['feed'] ?? null)) ?></dd>
 <dt>Export in use</dt><dd><?= isset($status['zip']['made']) ? e((new DateTimeImmutable($status['zip']['made']))->format('j F Y')) : 'none' ?></dd>
 </dl><?php endif ?></section>
+
+<?php if (!empty($jobs['jobs'])): ?><section class="box" id="schedule"><h2>Schedule</h2>
+<p class="small">All times are local time in <?= e(str_replace('_', ' ', basename($jobs['zone'] ?? ''))) ?>. A button does not change the schedule, it only starts the job once more.</p>
+<?php if ($running === 'inbox' && !$stopped): ?><p class="good small" role="status" style="margin-top:8px">Working on what you sent, since <?= e(substr(moment($jobs['running']['since'] ?? null), -5)) ?>.</p><?php endif ?>
+<?php foreach ($jobs['jobs'] as $j): $id = (string) ($j['id'] ?? ''); ?>
+<div class="job"><div><p><strong><?= e($j['name'] ?? '') ?></strong> · <?= e($j['when'] ?? '') ?></p>
+<p class="small" style="margin-top:3px"><?= e($j['about'] ?? '') ?></p>
+<dl class="small"><dt>Last</dt><dd><?= e(moment($j['last'] ?? null) ?: ($id === '' ? 'not known' : 'no run noted yet')) ?><?php if (!empty($j['note'])): ?> · <span class="<?= empty($j['ok']) ? 'bad' : '' ?>"><?= e($j['note']) ?></span><?php endif ?><?php if (!empty($j['ok']) && !empty($j['button']) && ($j['seconds'] ?? 0) > 0): ?> Took <?= e(took($j['seconds'])) ?>.<?php endif ?></dd>
+<dt>Next</dt><dd<?= $stopped ? ' class="bad"' : '' ?>><?= $stopped ? 'when cron works again' : e(moment($j['next'] ?? null) ?: 'not planned') ?></dd></dl></div>
+<?php if ($id !== '' && $running === $id && !$stopped): ?><p class="now good small" role="status">Working since <?= e(substr(moment($jobs['running']['since'] ?? null), -5)) ?></p>
+<?php elseif (in_array($id, $asked, true) && !$stopped): ?><p class="now good small" role="status">Starts within a minute</p>
+<?php elseif (!empty($j['button']) && in_array($id, BUTTONS, true)): ?><form method="post" action="?do=run"><input type="hidden" name="token" value="<?= e($token) ?>"><button class="go" name="job" value="<?= e($id) ?>" aria-label="Run now: <?= e($j['name'] ?? '') ?>"<?= $stopped || $busy ? ' disabled' : '' ?>>Run now</button></form><?php endif ?></div>
+<?php endforeach ?></section><?php endif ?>
+</div>
 
 <section class="box"><h2>Upload a new export</h2>
 <p>Only needed for things the feed cannot tell: films marked as watched without a diary entry, and changes to older entries. Get the zip on Letterboxd under Settings, Data, Export your data.</p>
@@ -250,7 +301,7 @@ input[type=password],input[type=url]{width:100%;height:40px;padding:0 12px;borde
 <section class="box"><h2>Averages and themes</h2>
 <?php if (isset($data['repo'])): ?><p>In use: <a class="link" href="https://huggingface.co/datasets/<?= e($data['repo']) ?>" target="_blank" rel="noopener"><?= e($data['name'] ?? '') ?></a> by <?= e($data['author'] ?? '') ?>, <?= e(number_format((int) ($data['films'] ?? 0))) ?> films. New versions of it are found automatically.</p><?php endif ?>
 <p>If there is a newer one on another page, or by someone else, paste its address here. It is checked with your films first. If it does not fit, nothing changes.</p>
-<?php if ($data_waiting): ?><p id="dataset" data-was="<?= (int) ($data['result']['id'] ?? 0) ?>" class="good" role="status" style="margin-top:14px">Saved. It is downloaded and checked within about ten minutes, the result shows here.</p><?php else: ?>
+<?php if ($data_waiting): ?><p id="dataset" data-was="<?= (int) ($data['result']['id'] ?? 0) ?>" class="good" role="status" style="margin-top:14px">Saved. It is downloaded and checked within a few minutes, the result shows here.</p><?php else: ?>
 <form method="post" action="?do=dataset" class="row"><input type="hidden" name="token" value="<?= e($token) ?>"><input type="url" name="address" placeholder="https://huggingface.co/datasets/author/name" aria-label="Address of the dataset"><button class="go">Use it</button></form>
 <?php if (!empty($data['before'])): ?><form method="post" action="?do=dataset" style="margin-top:12px"><input type="hidden" name="token" value="<?= e($token) ?>"><button class="btn" name="back" value="1">Go back to <?= e($data['before']) ?></button></form><?php endif ?>
 <?php if ($r = $data['result'] ?? null): ?><p style="margin-top:14px"><span class="<?= !empty($r['ok']) ? 'good' : 'bad' ?>"><?= e($r['text'] ?? '') ?></span> <span class="small">(<?= e(day($r['at'] ?? null)) ?>)</span></p><?php endif ?>

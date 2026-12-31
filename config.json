@@ -15,6 +15,11 @@
     "key": "/home/appbox/.sherboxd.env"
   },
 
+  "other_jobs": {
+    "fetch-lists.mjs": ["20 ring lists", "Updates the lists behind the rings in List Progress."],
+    "fetch-profile.mjs": ["Watchlist and own lists", "Updates the watchlist and the lists for Top Films and Featured Lists."]
+  },
+
   "limits": {
     "year_page_needs_entries": 10,
     "featured_lists_main": 10,

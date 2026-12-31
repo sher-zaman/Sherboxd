@@ -9,7 +9,6 @@ import json
 import os
 import re
 import secrets
-import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -17,7 +16,7 @@ import urllib.request
 if sys.version_info < (3, 11):
     sys.exit("Sherboxd needs Python 3.11 or newer.")
 
-from app import VERSION, feed
+from app import VERSION, feed, schedule
 from app.lists import ListFiles
 from app.publish import private_folder, set_mode
 from app.settings import ROOT, Problem, Settings
@@ -25,7 +24,6 @@ from app.tmdb import Tmdb
 from app.update import Busy, Job
 from sherboxd import set_password
 
-START, END = "# Sherboxd: start", "# Sherboxd: end"
 PROBE = """<?php
 header('Content-Type: application/json');
 header('Cache-Control: no-store');
@@ -179,42 +177,14 @@ def check_result(settings):
 
 
 # ---- the schedule ------------------------------------------------------------------------------
-def crontab():
-    try:
-        found = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
-    except FileNotFoundError:
-        raise Problem("This server has no cron, so nothing can be scheduled.")
-    if found.returncode == 0:
-        return found.stdout
-    if "no crontab" in found.stderr.lower():
-        return ""
-    raise Problem(f"The schedule could not be read ({found.stderr.strip()}). Nothing was changed.")
-
-
-def without_ours(text):
-    return re.sub(rf"\n*^{START}$.*?^{END}$\n?", "\n", text, flags=re.S | re.M).strip("\n")
-
-
-def schedule(settings, remove=False):
-    before = crontab()
-    own = without_ours(before)
-    run = f"{sys.executable} {ROOT / 'sherboxd.py'}"
-    ours = "" if remove else (f"{START}\n10 */2 * * * {run} feed --quiet\n30 7,19 * * * {run} refresh --quiet\n*/5 * * * * {run} inbox --quiet\n{END}\n")
-    new = (own + "\n\n" if own and ours else own + "\n" if own else "") + ours
-    if new == before:
+def set_schedule(settings, remove=False):
+    changed, others = schedule.save(settings, remove)
+    if not changed:
         good("The schedule was already right")
         return
-    copy = settings.data / "crontab-before.txt"
-    if before.strip() and not copy.is_file():
-        copy.write_text(before)
-    done = subprocess.run(["crontab", "-"], input=new, capture_output=True, text=True)
-    if done.returncode or without_ours(crontab()) != own:
-        subprocess.run(["crontab", "-"], input=before, text=True)
-        raise Problem(f"The schedule could not be saved ({done.stderr.strip() or 'unknown reason'}). Your old one is still there.")
-    lines = sum(1 for line in own.splitlines() if line.strip() and not line.lstrip().startswith("#"))
-    good("Schedule removed" if remove else "Schedule added: new films every 2 hours, everything else twice a day, uploads every 5 minutes")
-    if lines:
-        good(f"Your own {lines} lines in cron were not touched")
+    good("Schedule removed" if remove else "Schedule added: new films every 2 hours, everything else twice a day, uploads and buttons every minute")
+    if others:
+        good(f"The other {others} lines in cron were not touched")
 
 
 # ---- all of it ------------------------------------------------------------------------------------
@@ -227,7 +197,7 @@ def newest_export(settings):
 def main():
     settings = Settings()
     if "--remove" in sys.argv:
-        schedule(settings, remove=True)
+        set_schedule(settings, remove=True)
         return
     print(f"Sherboxd {VERSION} for {settings.site}")
     head("1. Checking the server")
@@ -273,11 +243,12 @@ def main():
         raise Problem(f"Put your Letterboxd export (letterboxd-...zip) into {settings.data} and run this again.")
 
     head("4. Film details from TMDB, and the pages (about 5 minutes the first time)")
-    if not job.run(job.refresh_job):
+    if not job.run(job.refresh_job, "refresh"):
         raise Problem("The pages could not be made. The reason is above. Nothing is lost, just run this again.")
 
     head("5. Schedule")
-    schedule(settings)
+    set_schedule(settings)
+    job.write_jobs()
 
     head("Done")
     check_result(settings)

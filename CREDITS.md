@@ -6,6 +6,7 @@
 | Source Serif 4 (font) | [The Source Serif 4 Project Authors](https://github.com/adobe-fonts/source-serif) | SIL Open Font License 1.1, see `assets/fonts/SourceSerif4-LICENSE.txt` |
 | Small icons | [Tabler Icons](https://tabler.io/icons) | MIT, text below |
 | World map | [Natural Earth](https://www.naturalearthdata.com), through [world-atlas](https://github.com/topojson/world-atlas) | Public domain |
+| TMDB ids for the scripts in `lists/` | [Sternpaul/letterboxd-lists](https://github.com/Sternpaul/letterboxd-lists) | Downloaded when the scripts run, not part of this repository |
 | TMDB logo | [TMDB](https://www.themoviedb.org/about/logos-attribution) | Belongs to TMDB, used to name the source as TMDB asks |
 
 The Sherboxd logo and the lines beside the title are original.

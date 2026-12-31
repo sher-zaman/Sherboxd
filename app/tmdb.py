@@ -24,6 +24,7 @@ DAY = 86400
 KEEP = 150 * DAY  # never older than five months
 KEEP_NEW = 7 * DAY  # new and coming films change often
 KEEP_COLLECTION = 14 * DAY
+LIMIT = 175 * DAY  # after this it has to go, also when TMDB cannot be reached
 KEEP_MISSING = 7 * DAY
 MAX_CAST = 60
 
@@ -50,6 +51,7 @@ class Tmdb:
         # when each thing was fetched and until when it is fresh, and if TMDB had an answer
         self.dates = {r[0]: (r[1], r[2], bool(r[3])) for r in self.db.execute("SELECT id, fetched, fresh_until, body IS NOT NULL FROM item")}
         self.odd = []  # answers that could not be used
+        self.asked = set()  # everything the pages use
 
     # ---- talking to TMDB ----------------------------------------------------
     def _wait(self):
@@ -138,7 +140,9 @@ class Tmdb:
         """
         now = time.time()
         absent, stale = [], []
-        for name in dict.fromkeys(names):
+        names = dict.fromkeys(names)
+        self.asked.update(names)
+        for name in names:
             found = self.dates.get(name)
             if found is None:
                 absent.append(name)
@@ -176,6 +180,15 @@ class Tmdb:
         if problem and done < len(jobs):
             raise problem
         return done
+
+    def forget(self):
+        """Throws away old things that no page uses any more. Call it after everything was fetched."""
+        old = [name for name, (fetched, _, _) in self.dates.items() if name not in self.asked and fetched < time.time() - KEEP]
+        for name in old:
+            del self.dates[name]
+        with self.db:
+            self.db.executemany("DELETE FROM item WHERE id=?", ((name,) for name in old))
+        return len(old)
 
     def _one(self, name):
         parts = name.split("/")

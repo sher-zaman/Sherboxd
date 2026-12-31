@@ -1,6 +1,23 @@
-// Sends the export zip in small parts and shows how it went.
+// Follows the jobs that are working, sends the export zip in small parts and shows how it went.
 (() => {
   'use strict';
+  const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+
+  // A job is waiting or working: renew the upper part of the page until it is done. The forms below stay as they are.
+  const followJobs = async () => {
+    while (document.getElementById('live')?.dataset.busy) {
+      await wait(4000);
+      if (document.hidden) continue;
+      try {
+        const page = new DOMParser().parseFromString(await (await fetch('./')).text(), 'text/html');
+        const now = page.getElementById('live');
+        if (!now) { location.assign('./'); return; } // signed out
+        document.getElementById('live').replaceWith(document.adoptNode(now));
+      } catch { /* try again */ }
+    }
+  };
+  followJobs();
+
   // Another dataset was chosen: reload when it has been checked.
   const chosen = document.getElementById('dataset');
   if (chosen) {
@@ -28,8 +45,6 @@
     span.textContent = message;
     result.replaceChildren(span);
   };
-
-  const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
   const follow = async (before) => {
     for (let i = 0; i < 80; i++) {
@@ -66,7 +81,7 @@
         if (!answer.ok) throw new Error(data.error);
         line.firstElementChild.style.width = `${Math.min(100, ((offset + PART) / file.size) * 100)}%`;
       }
-      say('Uploaded. Sherboxd takes it over within five minutes, the result shows here.');
+      say('Uploaded. Sherboxd takes it over within a minute, the result shows here.');
       await follow(before);
     } catch (error) {
       say(error.message || 'The upload did not work. Please try again.', 'bad');

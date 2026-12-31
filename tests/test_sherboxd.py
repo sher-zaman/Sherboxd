@@ -1,30 +1,37 @@
 """Run with: python3 -m unittest -v   (needs no key, no network and no real data)"""
 
 import csv
+import datetime as dt
 import io
 import json
+import os
 import re
 import shutil
 import sqlite3
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app import export_zip, feed  # noqa: E402
-from app import dataset  # noqa: E402
+from app import dataset, schedule  # noqa: E402
 from app.dataset import Dataset  # noqa: E402
 from app.library import Library  # noqa: E402
 from app.lists import FilmList, Item, ListFiles, parse, plain, watchlist_changes, watchlist_year  # noqa: E402
 from app.names import crew_groups  # noqa: E402
 from app.pages import Pages  # noqa: E402
+from app.publish import Site  # noqa: E402
 from app.settings import Problem, Settings  # noqa: E402
 from app.state import State  # noqa: E402
 from app.stats import Stats  # noqa: E402
+from app.tmdb import DAY, Tmdb  # noqa: E402
+from app.update import Job  # noqa: E402
 from app.text import code_to_id, film_key, id_to_code, norm, slugify  # noqa: E402
 
 FILMS = {1: ("Alpha", 1999), 2: ("Beta", 2005), 3: ("Gamma: The Return", 2024), 4: ("Twins", 1976), 5: ("Twins", 1976)}
@@ -206,6 +213,68 @@ class Feed(Base):
         self.assertEqual([e.id for e in library.entries], [100, 102])  # 101 and 103 were deleted before the new zip was made
         self.assertEqual(library.entries[0].rating, 2.0)
 
+    def newer_zip(self, *more, **films):
+        """An export that also has the film with number 103."""
+        return make_zip(self.folder / "letterboxd-someone-2025-01-05-10-00-utc.zip", [(100, 1, "2024-12-28", 4, False), (101, 2, "2024-12-30", 3.5, False), (102, 3, "2025-01-01", 3, False), (103, 6, "2025-01-03", 4.5, False), *more],
+                        films={**FILMS, 6: ("Delta", 2025), **{int(k[1:]): v for k, v in films.items()}})
+
+    def delta(self):
+        return [f for f in self.library().films.values() if f.name == "Delta"]
+
+    def test_a_correction_survives_the_next_export(self):
+        self.read(*self.known, feed_item(103, "Delta", 2025, "2025-01-03", 4.5, slug="delta-2025"))
+        [film] = self.delta()
+        self.assertEqual((film.key, film.tmdb, bool(film.doubt)), ("slug:delta-2025", None, True))
+        with self.state.db as db:
+            db.execute("INSERT INTO fix VALUES(?,?,?,?)", (film.key, "movie", 4242, "now"))
+        for step in ("before the export", "after the export", "and after the feed was read again"):
+            with self.subTest(step):
+                [film] = self.delta()
+                self.assertEqual((film.tmdb, film.slug, film.how, film.doubt), (4242, "delta-2025", "fixed by you", ""))
+            if step.startswith("before"):
+                export_zip.load(self.state, self.newer_zip(), "someone")
+            else:
+                self.read(feed_item(103, "Delta", 2025, "2025-01-03", 4.5, slug="delta-2025"), now="2025-01-06T12:00:00+00:00")
+        self.assertEqual(film.key, "6")
+
+    def test_it_is_fine_survives_the_next_export(self):
+        self.read(*self.known, feed_item(103, "Delta", 2025, "2025-01-03", 4.5, slug="delta-2025"))
+        with self.state.db as db:
+            db.execute("INSERT INTO accepted VALUES('slug:delta-2025', 'now')")
+        export_zip.load(self.state, self.newer_zip(), "someone")
+        self.assertEqual([f.doubt for f in self.delta()], [""])
+
+    def test_a_correction_stays_when_only_the_diary_entry_is_deleted(self):
+        self.read(*self.known, feed_item(103, "Delta", 2025, "2025-01-03", 4.5, slug="delta-2025"))
+        with self.state.db as db:
+            db.execute("INSERT INTO fix VALUES('slug:delta-2025', 'movie', 4242, 'now')")
+        export_zip.load(self.state, self.newer_zip(), "someone")
+        self.read(*self.known, now="2025-01-06T12:00:00+00:00")
+        self.assertEqual(([f.tmdb for f in self.delta()], [e.id for e in self.library().entries]), ([4242], [100, 101, 102]))
+
+    def test_a_correction_does_not_reach_another_film_with_the_same_name(self):
+        self.read(*self.known, feed_item(103, "Delta", 2025, "2025-01-03", 4.5, slug="delta-2025"))
+        with self.state.db as db:
+            db.execute("INSERT INTO fix VALUES('slug:delta-2025', 'movie', 4242, 'now')")
+        export_zip.load(self.state, self.newer_zip(f7=("Delta", 1990)), "someone")
+        self.assertEqual({f.year: f.tmdb for f in self.delta()}, {2025: 4242, 1990: None})
+
+    def test_the_film_named_by_the_feed_is_still_known_after_the_next_export(self):
+        self.read(*self.known, feed_item(103, "Delta", 2025, "2025-01-03", 4.5, slug="delta-2025", tmdb=77))
+        export_zip.load(self.state, self.newer_zip(), "someone")
+        [film] = self.delta()
+        self.assertEqual((film.key, film.tmdb, film.slug, film.doubt), ("6", 77, "delta-2025", ""))
+
+    def test_a_film_found_by_searching_stays_found(self):
+        self.read(*self.known, feed_item(103, "Delta", 2025, "2025-01-03", 4.5, slug="delta-2025"))
+        asked = []
+        for _ in range(2):
+            library = self.library()
+            library.tmdb.search = lambda name, year: asked.append(name) or (("movie", 9) if name == "Delta" else None)
+            library.search_missing()
+            self.assertEqual([(f.tmdb, f.doubt) for f in library.films.values() if f.name == "Delta"], [(9, "")])
+        self.assertEqual(asked.count("Delta"), 1)
+
     def test_dangerous_xml_is_refused(self):
         with self.assertRaises(Problem):
             feed.parse(b'<!DOCTYPE x [<!ENTITY a "b">]><rss><channel/></rss>')
@@ -301,6 +370,164 @@ class Datasets(Base):
         for bad in (make("few.db", 0, 10), make("apart.db", 1, 20)):
             with self.assertRaises(Problem):
                 dataset.compare(old, bad, films)
+
+
+CRON = """# my own
+MAILTO=me
+0 6 * * * flock -w 7200 '/x/.lock' '/usr/bin/node' '/x/fetch-lists.mjs' >> '{log}' 2>&1 # letterboxd-lists
+
+# Sherboxd: start
+10 */2 * * * /usr/bin/python3 /x/sherboxd/sherboxd.py feed --quiet
+* * * * * /usr/bin/python3 /x/sherboxd/sherboxd.py inbox --quiet
+# Sherboxd: end
+"""
+
+
+class Schedule(Base):
+    def setUp(self):
+        super().setUp()
+        clock = patch.dict(os.environ, {"TZ": "UTC"})  # cron goes by the clock of the server
+        clock.start()
+        time.tzset()
+        self.addCleanup(time.tzset)
+        self.addCleanup(clock.stop)
+
+    def first(self, when, now, count=1):
+        times = schedule.runs(when, dt.datetime.fromisoformat(now + "+00:00"))
+        return [f"{at:%Y-%m-%d %H:%M}" for _, at in zip(range(count), times)]
+
+    def test_next_runs(self):
+        for when, now, wanted in (
+            ("10 */2 * * *", "2026-12-31T22:10:00", ["2027-01-01 00:10", "2027-01-01 02:10"]),
+            ("30 7,19 * * *", "2026-12-31T07:29:59", ["2026-12-31 07:30", "2026-12-31 19:30"]),
+            ("* * * * *", "2026-12-31T23:59:30", ["2027-01-01 00:00", "2027-01-01 00:01"]),
+            ("0 0 29 2 *", "2026-12-31T00:00:00", ["2028-02-29 00:00"]),
+            ("5 4 * * sun", "2026-12-31T00:00:00", ["2027-01-03 04:05", "2027-01-10 04:05"]),
+            ("0 0 1 * 7", "2026-12-31T00:00:00", ["2027-01-01 00:00", "2027-01-03 00:00"]),  # with both given, one is enough
+            ("0 9-17/4 * jan-mar 1-5", "2026-12-31T00:00:00", ["2027-01-01 09:00", "2027-01-01 13:00"]),
+            ("@daily", "2026-12-31T12:00:00", ["2027-01-01 00:00"]),
+            ("@reboot", "2026-12-31T12:00:00", []), ("99 * * * *", "2026-12-31T12:00:00", []),
+        ):
+            with self.subTest(when):
+                self.assertEqual(self.first(when, now, max(len(wanted), 1)), wanted)
+
+    def test_plain_words(self):
+        now, zone = dt.datetime(2026, 12, 31, 11, 40, tzinfo=dt.timezone.utc), dt.timezone(dt.timedelta(hours=5))
+        for when, wanted in (("10 */2 * * *", "every 2 hours"), ("* * * * *", "every minute"), ("*/5 * * * *", "every 5 minutes"), ("0 * * * *", "every hour"), ("30 7,19 * * *", "daily at 00:30 and 12:30"),
+                             ("0 6 * * *", "daily at 11:00"), ("0 0 * * 1", "0 0 * * 1"), ("@reboot", "@reboot")):
+            self.assertEqual(schedule.words(when, now, zone), wanted)
+
+    def test_overview(self):
+        log = self.folder / "fetch.log"
+        log.write_text("x")
+        os.utime(log, (1798700000, 1798700000))
+        self.state.set("runs", {"feed": {"at": "2026-12-31T15:10:01+05:00", "ok": True, "note": "Nothing new.", "seconds": 2}})
+        with patch.object(schedule, "crontab", lambda: CRON.format(log=log)):
+            seen = schedule.overview(self.settings, self.state, dt.datetime(2026, 12, 31, 11, 40, tzinfo=dt.timezone.utc))
+        jobs = {j["name"]: j for j in seen["jobs"]}
+        self.assertEqual(list(jobs), ["New films", "Full update", "20 ring lists"])
+        self.assertEqual((jobs["New films"]["next"][:16], jobs["New films"]["last"][:16]), ("2026-12-31T17:10", "2026-12-31T15:10"))
+        self.assertEqual((jobs["Full update"]["when"], jobs["Full update"]["next"]), ("not in cron", None))
+        mine = jobs["20 ring lists"]
+        self.assertIn("List Progress", mine["about"])
+        self.assertEqual((mine["button"], mine["next"][:16], dt.datetime.fromisoformat(mine["last"]).timestamp()), (False, "2027-01-01T11:00", 1798700000))
+
+    def test_without_cron_the_page_still_works(self):
+        def none():
+            raise Problem("no cron")
+        with patch.object(schedule, "crontab", none):
+            self.assertEqual({j["when"] for j in schedule.overview(self.settings, self.state)["jobs"]}, {"not in cron"})
+
+
+class Runs(Base):
+    def setUp(self):
+        super().setUp()
+        quiet = patch.object(schedule, "crontab", lambda: "")
+        quiet.start()
+        self.addCleanup(quiet.stop)
+        self.job = Job(self.settings, quiet=True)
+        self.addCleanup(self.job.state.db.close)
+        self.addCleanup(self.job.lock.close)
+        self.inbox = self.settings.private / "inbox"
+
+    def shown(self):
+        seen = json.loads((self.settings.private / "jobs.json").read_text())
+        return seen["running"], {j["id"]: j for j in seen["jobs"]}
+
+    def test_good_and_bad_runs_are_told(self):
+        def good():
+            self.assertEqual(self.shown()[0]["job"], "feed")  # the page can see that it is working
+            self.job.note = "Nothing new."
+        self.assertTrue(self.job.run(good, "feed"))
+        running, jobs = self.shown()
+        self.assertEqual((running, jobs["feed"]["ok"], jobs["feed"]["note"]), (None, True, "Nothing new."))
+
+        def bad():
+            raise Problem("No key.")
+        self.assertFalse(self.job.run(bad, "refresh"))
+        self.assertEqual((self.shown()[0], self.shown()[1]["refresh"]["ok"], self.shown()[1]["refresh"]["note"]), (None, False, "No key."))
+
+    def test_a_killed_run_does_not_count_as_working_for_ever(self):
+        self.job.working("refresh")
+        self.job.run(self.job.inbox_job, "inbox")
+        running, jobs = self.shown()
+        self.assertEqual((running, jobs["refresh"]["ok"], self.job.state.get("runs")["inbox"]["ok"]), (None, False, True))
+
+    def test_buttons(self):
+        did = []
+        self.job.feed_job, self.job.refresh_job = lambda: did.append("feed"), lambda: did.append("refresh")
+        self.job.run(self.job.inbox_job, "inbox")
+        self.assertEqual(did, [])
+        (self.inbox / "run-feed.json").write_text("{}")
+        self.job.run(self.job.inbox_job, "inbox")
+        for name in ("feed", "refresh", "password", "../x"):  # a full update reads the feed too, and nothing else can be started
+            (self.inbox / f"run-{name.replace('/', '')}.json").write_text("{}")
+        self.job.run(self.job.inbox_job, "inbox")
+        self.job.run(self.job.inbox_job, "inbox")
+        self.assertEqual(did, ["feed", "refresh"])
+        self.assertTrue(self.shown()[1]["feed"]["ok"] and self.shown()[1]["refresh"]["ok"])
+
+
+class Keeping(Base):
+    """Nothing from TMDB is kept for more than six months."""
+
+    def test_pictures_are_fetched_again_in_time(self):
+        self.settings.web.mkdir(parents=True)
+        site, asked = Site(self.settings), []
+
+        def picture(name, days, works=True, **more):
+            (site.store / name).write_bytes(b"old")
+            os.utime(site.store / name, (time.time() - days * DAY,) * 2)
+
+            def download(address, kept):
+                asked.append(name)
+                return bool(works and kept.write_bytes(b"new"))
+            with patch.object(site, "_download", download):
+                found = site.picture("x", name, **more)
+            return found and (self.settings.web / found).read_bytes()
+
+        self.assertEqual(picture("a.jpg", 100, renew=True), b"old")
+        self.assertEqual(picture("own.jpg", 400), b"old")  # his own picture stays
+        self.assertEqual(asked, [])
+        self.assertEqual(picture("b.jpg", 151, renew=True), b"new")
+        self.assertEqual(picture("c.jpg", 160, works=False, renew=True), b"old")  # TMDB is down: later again
+        self.assertEqual(picture("d.jpg", 160, renew=True), b"old")  # and not more tries in this run
+        self.assertEqual(asked, ["b.jpg", "c.jpg"])
+        self.assertIsNone(picture("e.jpg", 176, renew=True))  # too old to keep
+        picture("f.jpg", 151)
+        site.tidy({"img/b.jpg"}, [])
+        self.assertEqual({p.name for p in site.store.iterdir()}, {"a.jpg", "b.jpg"})
+
+    def test_old_details_that_nobody_uses_go(self):
+        tmdb = Tmdb(self.settings, "key")
+        self.addCleanup(tmdb.db.close)
+        for name in ("movie/1", "movie/2", "movie/3"):
+            tmdb._save(name, {"x": 1}, 999 * DAY)
+        for name, days in (("movie/1", 160), ("movie/2", 160), ("movie/3", 20)):
+            tmdb.dates[name] = (time.time() - days * DAY, *tmdb.dates[name][1:])
+        tmdb.fetch(["movie/1"], 0)
+        self.assertEqual(tmdb.forget(), 1)
+        self.assertEqual([r[0] for r in tmdb.db.execute("SELECT id FROM item ORDER BY id")], ["movie/1", "movie/3"])
 
 
 class Checker(HTMLParser):

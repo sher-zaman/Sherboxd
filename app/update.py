@@ -10,7 +10,7 @@ import time
 import traceback
 from pathlib import Path
 
-from . import dataset, export_zip, feed
+from . import dataset, export_zip, feed, schedule
 from .library import Library
 from .lists import ListFiles, watchlist_changes
 from .pages import Pages
@@ -39,6 +39,7 @@ class Job:
         self.parquet = settings.data / "films.parquet"
         self.dataset_file = settings.data / "dataset.db"
         self.before = (settings.data / "films-before.parquet", settings.data / "dataset-before.db")  # to go back
+        self.note, self.missed = "", None  # how this run went, for the private page
 
     def _lock(self, wait):
         self.lock = open(self.settings.data / "lock", "a")
@@ -92,6 +93,14 @@ class Job:
             write_private(self.settings, "status.json", json.dumps(body, ensure_ascii=False).encode())
         except OSError as error:
             self.say(f"The private page could not be updated: {error}")
+        self.write_jobs()
+
+    def write_jobs(self):
+        """The schedule on the private page. Its time also shows that cron is alive."""
+        try:
+            write_private(self.settings, "jobs.json", json.dumps(schedule.overview(self.settings, self.state), ensure_ascii=False).encode())
+        except OSError as error:
+            self.say(f"The schedule could not be shown: {error}")
 
     # ---- reading ---------------------------------------------------------------------------
     def read_feed(self):
@@ -103,6 +112,7 @@ class Job:
             missed = self.state.get("feed_missed", 0) + 1
             self.state.set("feed_missed", missed)
             self.say(f"Feed: {error}")
+            self.missed = str(error)
             if missed >= 12:
                 self.problem("feed", error)
             return False
@@ -255,6 +265,7 @@ class Job:
             fetched += tmdb.fetch([f"collection/{f.collection[0]}" for f in library.films.values() if f.collection])
             fetched += tmdb.fetch([f"{f.kind}/{f.tmdb}/pictures" for b in blocks for f in b["films"][:1] if f.tmdb])
             self.problem("tmdb", None)
+            tmdb.forget()
         except Problem as error:
             self.problem("tmdb", error)
         if tmdb.odd:
@@ -311,7 +322,7 @@ class Job:
                 path = paths[0] if paths else film.backdrop
                 if not path:
                     continue
-                file = site.picture(f"{self.settings.tmdb_images}/w1280{path}", path.strip("/").replace("/", "-"))
+                file = site.picture(f"{self.settings.tmdb_images}/w1280{path}", path.strip("/").replace("/", "-"), renew=True)
                 if file:
                     found[film.key] = file
                     break
@@ -328,18 +339,51 @@ class Job:
                 raise Problem(f"The page {name} did not come out right. The old pages stay online.")
 
     # ---- the jobs ------------------------------------------------------------------------------
-    def run(self, work):
-        """Runs one job. Whatever goes wrong ends up as a line on the private page, never as a broken site."""
+    def run(self, work, name=None):
+        """Runs one job. Whatever goes wrong ends up as a line on the private page, never as a broken site.
+
+        name is the job in the schedule. Then the private page shows when it ran and how it went.
+        """
+        began, ok, self.note, self.missed = time.time(), False, "", None
+        self._stopped_halfway()
+        if name in schedule.JOBS and name != "inbox":  # the inbox only counts as working when something is in it
+            self.working(name)
         try:
             work()
-            return True
+            ok = True
         except Problem as error:
             self.problem("build", error)
+            self.note = str(error)
         except Exception as error:
-            self.problem("build", f"Something unexpected went wrong ({type(error).__name__}). Details are in log.txt. The old pages stay online.")
+            self.note = f"Something unexpected went wrong ({type(error).__name__}). Details are in log.txt."
+            self.problem("build", f"{self.note} The old pages stay online.")
             self.say(traceback.format_exc())
-        self.write_status()
-        return False
+        if name in schedule.JOBS:
+            self._finished(name, began, ok and (name == "inbox" or not self.missed), self.note)
+        if not ok:
+            self.write_status()
+        elif name in schedule.JOBS:
+            self.write_jobs()
+        return ok
+
+    def working(self, name):
+        self.state.set("running", {"job": name, "since": dt.datetime.now(self.settings.zone).isoformat(timespec="seconds")})
+        self.write_jobs()
+
+    def _finished(self, name, began, ok, note=""):
+        runs = self.state.get("runs", {})
+        runs[name] = {"at": dt.datetime.fromtimestamp(began, self.settings.zone).isoformat(timespec="seconds"), "ok": ok, "note": note, "seconds": round(time.time() - began)}
+        self.state.set("runs", runs)
+        self.state.set("running", None)
+
+    def _stopped_halfway(self):
+        """Only one run can work at a time. If another one still counts as working now, it was killed."""
+        left = self.state.get("running")
+        if left:
+            runs = self.state.get("runs", {})
+            runs[left["job"]] = {"at": left["since"], "ok": False, "note": "It was stopped halfway, for example by a restart of the server.", "seconds": None}
+            self.state.set("runs", runs)
+            self.state.set("running", None)
 
     def feed_job(self):
         changed = self.read_feed()
@@ -347,8 +391,11 @@ class Job:
         new_day = built[:10] != self.settings.today().isoformat()
         if changed or new_day or self.state.get("problems", {}).get("tmdb") or self.state.get("problems", {}).get("build"):
             self.build()
+            self.note = "Something new, pages updated." if changed else "Pages updated."
         else:
             self.write_status()
+            self.note = "Nothing new."
+        self.note = self.missed or self.note
 
     def refresh_job(self):
         self.read_feed()
@@ -358,6 +405,7 @@ class Job:
         watchlist_changes(self.state, library.lists.watchlist, logged, self.settings.today().isoformat())
         self.backup()
         self.write_status(library)
+        self.note = "Pages updated, but the Letterboxd feed could not be read." if self.missed else "Pages updated."
 
     def backup(self):
         folder = self.settings.data / "backups"
@@ -380,6 +428,8 @@ class Job:
         inbox = self.settings.private / "inbox"
         zip_file, note, fixes = inbox / "export.zip", inbox / "export.json", inbox / "fixes.json"
         work = False
+        if any((inbox / name).is_file() for name in ("export.json", "fixes.json", "dataset.json")):
+            self.working("inbox")
         if zip_file.is_file() and note.is_file():
             work = True
             taken = inbox / "taken.zip"  # a second upload in the meantime waits for the next run
@@ -409,7 +459,24 @@ class Job:
             return True
         if work:
             self.build()
-        return work
+            return True
+        return self._take_buttons(inbox)
+
+    def _take_buttons(self, inbox):
+        """A job that was started on the private page. It is the same job that cron runs."""
+        for name, work in (("refresh", self.refresh_job), ("feed", self.feed_job)):
+            wish = inbox / f"run-{name}.json"
+            if wish.is_file():
+                self.say(f"Button: {name}")
+                self.working(name)
+                wish.unlink()
+                if name == "refresh":  # it reads the feed too
+                    (inbox / "run-feed.json").unlink(missing_ok=True)
+                self.state.set("running", None)
+                self.run(work, name)
+                self.note, self.missed = "", None  # this was about that job, not about the inbox
+                return True
+        return False
 
     def _take_dataset(self, path):
         """Another dataset was chosen on the private page. If the pages cannot be made with it, the old one comes back."""

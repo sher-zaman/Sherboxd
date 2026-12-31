@@ -10,7 +10,7 @@ It is a hobby project for one person and is not connected to Letterboxd.
 
 - **All time:** top films per decade and year, films by release year, best decades, genres, countries, languages, themes, list progress, collections, most watched, cast, directors, crew, studios, a world map, and how complete you are with each director
 - **Every year:** the same, plus weeks and weekdays, a viewing heatmap, milestones, highs and lows, and films you have yet to see
-- **A private page:** upload a new export, see if anything is wrong, correct a film, change to another dataset
+- **A private page:** see if anything is wrong, when every job ran and runs next, start a job, upload a new export, correct a film, change to another dataset
 
 The pages are plain files. There is no database behind them and no tracking.
 
@@ -20,6 +20,7 @@ The pages are plain files. There is no database behind them and no tracking.
 - A web server that serves one folder. PHP 8.1 or newer is needed for the private page only
 - A free [TMDB API key](https://www.themoviedb.org/settings/api)
 - Your Letterboxd export (on Letterboxd: Settings, Data, Export your data)
+- Only for the scripts that make your list files: Node 18 or newer
 
 ## Set up
 
@@ -36,17 +37,23 @@ The setup checks everything first, asks for a password for the private page, fil
 |---|---|
 | Every 2 hours | Reads your public diary feed (the ten newest entries) and updates the pages when something is new |
 | Twice a day | Also reads your list files, refreshes film details, looks for new averages, makes a backup |
-| Every 5 minutes | Looks for an upload on the private page |
+| Every minute | Looks for an upload or a pressed button on the private page |
 
 The feed cannot tell everything. Upload a new export now and then if you mark films as watched without logging them, or change old entries. An export is always the truth for everything before its date.
 
 New versions of the dataset with the averages are found automatically. If it is ever continued on another page or by another author, paste the address of the new Hugging Face dataset on the private page. It needs one parquet file with at least the name, year, Letterboxd address and average of each film. Sherboxd compares it with your films before it uses it, and keeps the old one so you can go back.
 
-If something fails, the old pages stay online and the private page says what is wrong.
+The private page shows the last and the next run of the first two jobs, each with a button that starts it once more. The jobs that make your list files, and any other jobs in your cron, are shown too, without a button. Under `other_jobs` in `config.json` you can describe them: a part of the command, then a name and a short text.
+
+If something fails, the old pages stay online and the private page says what is wrong. It also says so when nothing has run for 15 minutes, because then cron itself has stopped.
 
 ## Your lists (optional)
 
-Top Films, Featured Lists and List Progress need files with your lists. Sherboxd only reads them. How you make them is up to you. They are JSON files in the folder named under `folders.lists`:
+Top Films, Featured Lists and List Progress need files with your lists. The scripts in [`lists/`](lists/README.md) make them on their own schedule, but you can also make them in another way. The site itself only reads the files.
+
+**Before you use the scripts:** they read public Letterboxd pages, and [Letterboxd's terms](https://letterboxd.com/terms) do not allow programs to do that without permission. Whether you use them is your own decision. Without list files everything else works, only these sections stay empty.
+
+The files are JSON, in the folder named under `folders.lists`:
 
 ```json
 {
@@ -81,10 +88,15 @@ python3 sherboxd.py status      how things are
 python3 sherboxd.py refresh     update everything now
 python3 sherboxd.py zip FILE    use this export
 python3 sherboxd.py password    change the password of the private page
+python3 sherboxd.py schedule    put the jobs into cron again, other lines stay
 python3 install.py --remove     take the schedule out of cron
 ```
 
 What happened is in `log.txt` in the data folder.
+
+## How long things are kept
+
+TMDB allows keeping its data and pictures for six months. Sherboxd fetches them again after five, and throws away old ones that no page uses.
 
 ## What stays private
 

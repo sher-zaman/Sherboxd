@@ -6,6 +6,16 @@ sherboxd-data/
 *.db
 *.env
 
+# what the scripts in lists/ make
+lists/data/
+lists/my-lists/
+lists/profile/
+lists/ids.json
+lists/profile-state.json
+lists/*.log
+lists/*.tmp
+lists/.lock
+
 # Python
 __pycache__/
 *.pyc

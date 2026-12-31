@@ -3,11 +3,12 @@
 
   feed       read the diary feed, build the pages when something is new  (every 2 hours)
   refresh    feed, lists, averages, TMDB, backup, and build the pages    (twice a day)
-  inbox      take over an uploaded zip or a film fix                     (every 5 minutes)
+  inbox      take over uploads, film fixes and buttons                   (every minute)
   build      only build the pages again
   zip FILE   use this Letterboxd export (--force also accepts an older one)
   dataset [FILE]   get the averages and themes, or read them from a file
   password   set the password of the private page
+  schedule   put these jobs into cron again, other lines stay
   status     show how things are
 """
 
@@ -21,6 +22,7 @@ import sys
 if sys.version_info < (3, 11):
     sys.exit("Sherboxd needs Python 3.11 or newer.")
 
+from app import schedule
 from app.publish import write_private
 from app.settings import Problem, Settings
 from app.update import Busy, Job
@@ -56,7 +58,7 @@ def show_status(settings, job):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["feed", "refresh", "inbox", "build", "zip", "dataset", "password", "status"])
+    parser.add_argument("what", choices=["feed", "refresh", "inbox", "build", "zip", "dataset", "password", "schedule", "status"])
     parser.add_argument("file", nargs="?")
     parser.add_argument("--force", action="store_true")
     parser.add_argument("--quiet", action="store_true", help="only write to log.txt")
@@ -65,6 +67,10 @@ def main():
     try:
         if given.what == "password":
             set_password(settings)
+            return 0
+        if given.what == "schedule":
+            changed, others = schedule.save(settings)
+            print("Schedule updated." if changed else "The schedule was already right.", f"The other {others} lines in cron were not touched." if others else "")
             return 0
         job = Job(settings, wait=0 if given.what in ("inbox", "status") else 900, quiet=given.quiet)
         if given.what == "status":
@@ -80,7 +86,7 @@ def main():
                 return 1
         else:
             work = {"feed": job.feed_job, "refresh": job.refresh_job, "inbox": job.inbox_job, "build": job.build}[given.what]
-            return 0 if job.run(work) else 1
+            return 0 if job.run(work, given.what) else 1
     except Busy:
         if given.what not in ("inbox", "status"):
             print("Another run is still working. Try again in a few minutes.")

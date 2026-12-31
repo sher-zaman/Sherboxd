@@ -9,6 +9,7 @@ import urllib.request
 
 from . import VERSION
 from .settings import ROOT, Problem
+from .tmdb import KEEP, LIMIT
 
 ASSETS = ROOT / "assets"
 
@@ -19,6 +20,7 @@ class Site:
         self.web = settings.web
         self.store = settings.data / "pictures"
         self.store.mkdir(parents=True, exist_ok=True)
+        self.renewals = 10  # old pictures fetched again in one run, so a slow TMDB never holds everything up
         if not self.web.is_dir():
             raise Problem(f"The website folder {self.web} was not found. Is the web app installed?")
 
@@ -75,23 +77,38 @@ class Site:
         self.write("upload/page.js", script)
         self.write("upload/index.php", page.encode("utf-8"))
 
-    def picture(self, address, name):
-        """Fetches a picture once, keeps it in the data folder and copies it to the site. None if it fails."""
+    def picture(self, address, name, renew=False):
+        """Fetches a picture, keeps it in the data folder and copies it to the site. None if it fails.
+
+        With renew it is fetched again after five months, because TMDB allows keeping its pictures for six at most.
+        """
         kept = self.store / name
-        if not kept.is_file():
-            try:
-                request = urllib.request.Request(address, headers={"User-Agent": f"Sherboxd/{VERSION}"})
-                with urllib.request.urlopen(request, timeout=40) as answer:
-                    body = answer.read(12 * 1024 * 1024)
-            except (OSError, ValueError):
+        age = time.time() - kept.stat().st_mtime if kept.is_file() else None
+        if age is None:
+            if not self._download(address, kept):
                 return None
-            if not body.startswith((b"\xff\xd8", b"\x89PNG", b"RIFF")):
-                return None
-            part = kept.with_suffix(".part")
-            part.write_bytes(body)
-            os.replace(part, kept)
+        elif renew and age > KEEP and self.renewals > 0:
+            self.renewals = self.renewals - 1 if self._download(address, kept) else 0  # one that fails is enough for this run
+        if renew and age is not None and time.time() - kept.stat().st_mtime > LIMIT:
+            kept.unlink()
+            return None
         self.write(f"img/{name}", kept.read_bytes())
         return f"img/{name}"
+
+    @staticmethod
+    def _download(address, kept):
+        try:
+            request = urllib.request.Request(address, headers={"User-Agent": f"Sherboxd/{VERSION}"})
+            with urllib.request.urlopen(request, timeout=40) as answer:
+                body = answer.read(12 * 1024 * 1024)
+        except (OSError, ValueError):
+            return False
+        if not body.startswith((b"\xff\xd8", b"\x89PNG", b"RIFF")):
+            return False
+        part = kept.with_suffix(".part")
+        part.write_bytes(body)
+        os.replace(part, kept)
+        return True
 
     def tidy(self, pictures, pages):
         """Removes pictures and year pages that are not used any more, and hides the folder listings."""
@@ -100,6 +117,9 @@ class Site:
             for old in folder.iterdir():
                 if old.name != "index.html" and f"img/{old.name}" not in pictures:
                     old.unlink()
+        for old in self.store.iterdir():  # kept for a while, a list can get its old first film back
+            if f"img/{old.name}" not in pictures and time.time() - old.stat().st_mtime > KEEP:
+                old.unlink()
         listed = self.settings.data / "pages.json"
         before = set(json.loads(listed.read_text())) if listed.is_file() else set()
         for gone in before - set(pages):

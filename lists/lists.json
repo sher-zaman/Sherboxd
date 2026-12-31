@@ -1,0 +1,26 @@
+{
+  "username": "shr",
+  "delaySeconds": 5,
+  "lists": [
+    { "on": true, "everyDays": 1, "name": "Letterboxd Top 500", "link": "https://letterboxd.com/official/list/letterboxds-top-500-films/" },
+    { "on": true, "everyDays": 1, "name": "IMDb Top 250", "link": "https://letterboxd.com/dave/list/imdb-top-250/" },
+    { "on": true, "everyDays": 1, "name": "$1 Billion Club", "link": "https://letterboxd.com/000_leo/list/1-billion-club/" },
+    { "on": true, "everyDays": 1, "name": "Top 250 Women-Directed", "link": "https://letterboxd.com/official/list/top-250-films-by-women-directors/" },
+    { "on": true, "everyDays": 1, "name": "Top 250 Black-Directed", "link": "https://letterboxd.com/official/list/top-250-films-by-black-directors/" },
+    { "on": true, "everyDays": 1, "name": "Top 250 Most Fans", "link": "https://letterboxd.com/official/list/top-250-films-with-the-most-fans/" },
+    { "on": true, "everyDays": 1, "name": "Top 250 Documentaries", "link": "https://letterboxd.com/official/list/top-250-documentary-films/" },
+    { "on": true, "everyDays": 1, "name": "Top 250 Animation", "link": "https://letterboxd.com/official/list/top-250-animated-films/" },
+    { "on": true, "everyDays": 1, "name": "Top 250 Horror", "link": "https://letterboxd.com/official/list/top-250-horror-films/" },
+    { "on": true, "everyDays": 1, "name": "Top 100 Western", "link": "https://letterboxd.com/official/list/top-100-western-films/" },
+    { "on": true, "everyDays": 30, "name": "Oscar Best Picture Winners", "link": "https://letterboxd.com/oscars/list/oscar-winning-films-best-picture/" },
+    { "on": true, "everyDays": 30, "name": "Cannes Palme d'Or Winners", "link": "https://letterboxd.com/brsan/list/cannes-palme-dor-winners/" },
+    { "on": true, "everyDays": 30, "name": "Sight and Sound Greatest Films", "link": "https://letterboxd.com/sightsoundmag/list/sight-and-sounds-greatest-films-of-all-time/" },
+    { "on": true, "everyDays": 30, "name": "1,001 Movies 2026", "link": "https://letterboxd.com/gubarenko/list/1001-movies-you-must-see-before-you-die-2026/" },
+    { "on": true, "everyDays": 30, "name": "They Shoot Pictures, All Time", "link": "https://letterboxd.com/thisisdrew/list/they-shoot-pictures-dont-they-1000-greatest-7/" },
+    { "on": true, "everyDays": 30, "name": "They Shoot Pictures, 21st Century", "link": "https://letterboxd.com/thisisdrew/list/they-shoot-pictures-dont-they-21st-centurys-5/" },
+    { "on": true, "everyDays": 30, "name": "Edgar Wright's 1,000 Favorites", "link": "https://letterboxd.com/crew/list/edgar-wrights-1000-favorite-movies/" },
+    { "on": true, "everyDays": "once", "name": "AFI 100 Years 100 Movies", "link": "https://letterboxd.com/afi/list/afis-100-years100-movies-10th-anniversary/" },
+    { "on": true, "everyDays": "once", "name": "BFI 100 Essential Thrillers", "link": "https://letterboxd.com/bfi/list/100-essential-thrillers/" },
+    { "on": true, "everyDays": "once", "name": "Roger Ebert's Great Movies", "link": "https://letterboxd.com/dvideostor/list/roger-eberts-great-movies/" }
+  ]
+}
